@@ -1,0 +1,16 @@
+services:
+  tubevault:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tubevault-mmsub:latest
+    container_name: tubevault-mmsub
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      TUBEVAULT_OUTPUT_DIR: "/downloads"
+    volumes:
+      - ./downloads:/downloads
+    restart: unless-stopped

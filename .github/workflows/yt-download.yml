@@ -1,0 +1,396 @@
+name: YouTube MMSub Downloader
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "YouTube video, playlist, or channel URL (or @Handle)"
+        required: true
+        type: string
+      quality:
+        description: "Download quality"
+        required: true
+        default: "1080p"
+        type: choice
+        options:
+          - "1080p"
+          - "720p"
+          - "audio"
+      subtitle_lang:
+        description: "Subtitle language selection (my = Myanmar MMSub)"
+        required: true
+        default: "my"
+        type: choice
+        options:
+          - "my"
+          - "en"
+          - "my+en"
+          - "none"
+      max_items:
+        description: "Maximum videos to download from a channel/playlist (1-10)"
+        required: true
+        default: "3"
+        type: string
+      embed_subtitles:
+        description: "Embed soft subtitles into MP4 while keeping standalone .srt files"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    name: Download & Package Artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Deno (for yt-dlp YouTube JS extraction)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Install FFmpeg and yt-dlp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install --upgrade pip yt-dlp
+          yt-dlp --version
+          ffmpeg -version | head -n 1
+
+      - name: Run YouTube download & Myanmar subtitle pipeline
+        env:
+          INPUT_URL: ${{ inputs.url }}
+          INPUT_QUALITY: ${{ inputs.quality }}
+          INPUT_SUBTITLE_LANG: ${{ inputs.subtitle_lang }}
+          INPUT_MAX_ITEMS: ${{ inputs.max_items }}
+          INPUT_EMBED_SUBTITLES: ${{ inputs.embed_subtitles }}
+          ARTIFACT_DIR: ${{ github.workspace }}/yt-artifact
+        run: |
+          python - <<'PYEOF'
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import time
+          import urllib.parse
+          import urllib.request
+          from pathlib import Path
+
+          raw_url = os.environ.get("INPUT_URL", "").strip()
+          quality = os.environ.get("INPUT_QUALITY", "1080p").strip()
+          subtitle_lang = os.environ.get("INPUT_SUBTITLE_LANG", "my").strip()
+          embed_subs = os.environ.get("INPUT_EMBED_SUBTITLES", "true").lower() == "true"
+          artifact_dir = Path(os.environ["ARTIFACT_DIR"])
+          artifact_dir.mkdir(parents=True, exist_ok=True)
+
+          # Validate max_items in 1..10
+          try:
+              max_items = int(os.environ.get("INPUT_MAX_ITEMS", "3").strip())
+          except ValueError:
+              sys.exit("Error: max_items must be an integer between 1 and 10.")
+          if not (1 <= max_items <= 10):
+              sys.exit(f"Error: max_items must be between 1 and 10 (got {max_items}).")
+
+          # Normalize URL safely
+          if raw_url.startswith("@"):
+              url = f"https://www.youtube.com/{raw_url}/videos"
+          elif re.match(r"^https?://", raw_url, re.IGNORECASE):
+              url = raw_url
+              if re.match(r"^https?://(www\.)?youtube\.com/@[^/?#]+/?$", url, re.IGNORECASE):
+                  url = url.rstrip("/") + "/videos"
+          else:
+              sys.exit("Error: URL must start with http://, https://, or @Handle.")
+
+          if quality not in {"1080p", "720p", "audio"}:
+              sys.exit(f"Error: unsupported quality '{quality}'.")
+          if subtitle_lang not in {"my", "en", "my+en", "none"}:
+              sys.exit(f"Error: unsupported subtitle_lang '{subtitle_lang}'.")
+
+          # Format selector
+          if quality == "1080p":
+              fmt = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+          elif quality == "720p":
+              fmt = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+          else:
+              fmt = "bestaudio[ext=m4a]/bestaudio"
+
+          output_template = str(artifact_dir / "%(title).120B [%(id)s].%(ext)s")
+
+          def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
+              print("+", " ".join(cmd), flush=True)
+              return subprocess.run(cmd, check=check)
+
+          # Stage 1 & 2: Download video/audio
+          dl_cmd = [
+              "yt-dlp",
+              "--no-overwrites",
+              "--ignore-errors",
+              "--restrict-filenames",
+              "--playlist-end",
+              str(max_items),
+              "-f",
+              fmt,
+              "-o",
+              output_template,
+          ]
+          if quality != "audio":
+              dl_cmd.extend(["--merge-output-format", "mp4"])
+          else:
+              dl_cmd.extend(["-x", "--audio-format", "m4a"])
+
+          # Also request subtitles during download when enabled
+          want_my = subtitle_lang in {"my", "my+en"}
+          want_en = subtitle_lang in {"en", "my+en"}
+          if subtitle_lang != "none":
+              req_langs = []
+              if want_my:
+                  req_langs.extend(["my", "my-orig"])
+              if want_en or want_my:
+                  req_langs.extend(["en", "en-orig"])
+              dl_cmd.extend([
+                  "--write-subs",
+                  "--write-auto-subs",
+                  "--sub-langs",
+                  ",".join(dict.fromkeys(req_langs)),
+                  "--convert-subs",
+                  "srt",
+              ])
+
+          dl_cmd.append(url)
+          proc = run_cmd(dl_cmd, check=False)
+          if proc.returncode != 0:
+              print(f"Warning: yt-dlp exited with code {proc.returncode}; inspecting downloaded files...", flush=True)
+
+          media_exts = {".mp4", ".mkv", ".webm", ".m4a", ".mp3"}
+          media_files = sorted(
+              p for p in artifact_dir.iterdir() if p.is_file() and p.suffix.lower() in media_exts
+          )
+          if not media_files:
+              sys.exit("Error: No media files were downloaded. Check the URL or YouTube availability.")
+
+          # SRT parsing, deduplication & Google Translate fallback helpers
+          SRT_BLOCK_RE = re.compile(
+              r"(\d+)\s*\n(\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3})\s*\n(.*?)(?=\n{2,}|\Z)",
+              re.DOTALL,
+          )
+          TAG_RE = re.compile(r"<[^>]+>")
+
+          def parse_and_dedup_srt(srt_text: str) -> list[tuple[str, str]]:
+              cues: list[tuple[str, str]] = []
+              prev_clean = ""
+              for match in SRT_BLOCK_RE.finditer(srt_text.replace("\r\n", "\n")):
+                  timing = match.group(2).strip()
+                  raw_lines = [TAG_RE.sub("", ln).strip() for ln in match.group(3).splitlines()]
+                  lines = [ln for ln in raw_lines if ln]
+                  if not lines:
+                      continue
+                  # Remove rolling overlap with previous cue
+                  if prev_clean and len(lines) > 1 and lines[0] == prev_clean:
+                      lines = lines[1:]
+                  text = "\n".join(lines).strip()
+                  if not text or text == prev_clean:
+                      continue
+                  prev_clean = lines[-1]
+                  cues.append((timing, text))
+              return cues
+
+          def translate_batch_to_my(texts: list[str]) -> list[str]:
+              if not texts:
+                  return []
+              sep = "\n<<<TBV_SEP>>>\n"
+              payload = sep.join(texts)
+              params = urllib.parse.urlencode({
+                  "client": "gtx",
+                  "sl": "en",
+                  "tl": "my",
+                  "dt": "t",
+                  "q": payload,
+              })
+              endpoint = f"https://translate.googleapis.com/translate_a/single?{params}"
+              req = urllib.request.Request(
+                  endpoint,
+                  headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
+              )
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          data = json.loads(resp.read().decode("utf-8"))
+                      translated = "".join(seg[0] for seg in data[0] if seg and seg[0])
+                      parts = [p.strip() for p in re.split(r"\s*<<<\s*TBV_SEP\s*>>>\s*", translated)]
+                      if len(parts) == len(texts):
+                          return parts
+                      # Fallback: translate line-by-line if separator count drifted
+                      break
+                  except Exception as exc:
+                      print(f"Translation batch attempt {attempt + 1} failed: {exc}", flush=True)
+                      time.sleep(1.5 * (attempt + 1))
+
+              # Per-cue fallback
+              results: list[str] = []
+              for item in texts:
+                  params = urllib.parse.urlencode({
+                      "client": "gtx",
+                      "sl": "en",
+                      "tl": "my",
+                      "dt": "t",
+                      "q": item,
+                  })
+                  req = urllib.request.Request(
+                      f"https://translate.googleapis.com/translate_a/single?{params}",
+                      headers={"User-Agent": "Mozilla/5.0"},
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=15) as resp:
+                          data = json.loads(resp.read().decode("utf-8"))
+                      results.append("".join(seg[0] for seg in data[0] if seg and seg[0]).strip() or item)
+                  except Exception:
+                      results.append(item)
+                  time.sleep(0.1)
+              return results
+
+          def translate_srt_to_myanmar(en_srt: Path, my_srt: Path) -> bool:
+              cues = parse_and_dedup_srt(en_srt.read_text(encoding="utf-8", errors="replace"))
+              if not cues:
+                  return False
+              translated_texts: list[str] = []
+              batch: list[str] = []
+              batch_chars = 0
+              for _, text in cues:
+                  if batch and (batch_chars + len(text) > 1400 or len(batch) >= 20):
+                      translated_texts.extend(translate_batch_to_my(batch))
+                      batch = []
+                      batch_chars = 0
+                      time.sleep(0.25)
+                  batch.append(text)
+                  batch_chars += len(text)
+              if batch:
+                  translated_texts.extend(translate_batch_to_my(batch))
+
+              out_blocks = []
+              for idx, ((timing, _), tr_text) in enumerate(zip(cues, translated_texts), start=1):
+                  out_blocks.append(f"{idx}\n{timing}\n{tr_text}")
+              my_srt.write_text("\n\n".join(out_blocks) + "\n", encoding="utf-8")
+              return True
+
+          def find_lang_srt(stem: str, prefixes: list[str]) -> Path | None:
+              for pref in prefixes:
+                  candidate = artifact_dir / f"{stem}.{pref}.srt"
+                  if candidate.exists():
+                      return candidate
+              for p in sorted(artifact_dir.glob(f"{stem}.*.srt")):
+                  suffix_lang = p.name[len(stem) + 1 : -4].lower()
+                  if any(suffix_lang == pref or suffix_lang.startswith(pref + "-") for pref in prefixes):
+                      return p
+              return None
+
+          # Stage 3: Myanmar subtitle fallback translation & optional soft-sub embedding
+          summary_rows: list[str] = []
+          for media in media_files:
+              stem = media.stem
+              sub_status = "None"
+              my_srt = find_lang_srt(stem, ["my", "my-orig"])
+              en_srt = find_lang_srt(stem, ["en", "en-orig"])
+
+              if want_my:
+                  if my_srt is not None:
+                      target_my = artifact_dir / f"{stem}.my.srt"
+                      if my_srt != target_my:
+                          shutil.copyfile(my_srt, target_my)
+                          my_srt = target_my
+                      sub_status = "MMSub (YouTube)"
+                  elif en_srt is not None:
+                      target_my = artifact_dir / f"{stem}.my.srt"
+                      print(f"Translating {en_srt.name} -> {target_my.name} ...", flush=True)
+                      if translate_srt_to_myanmar(en_srt, target_my):
+                          my_srt = target_my
+                          sub_status = "MMSub (Auto-Translated)"
+                      else:
+                          sub_status = "MMSub unavailable (empty captions)"
+                  else:
+                      sub_status = "MMSub unavailable (no captions found)"
+              elif want_en:
+                  sub_status = "English (.en.srt)" if en_srt else "English captions unavailable"
+
+              # Clean up English SRT if user only requested Myanmar
+              if want_my and not want_en and en_srt and en_srt.exists():
+                  en_srt.unlink(missing_ok=True)
+
+              # Embed soft subtitles into MP4 if requested
+              if embed_subs and media.suffix.lower() == ".mp4" and subtitle_lang != "none":
+                  subs_to_embed: list[tuple[Path, str, str]] = []
+                  if want_my and my_srt and my_srt.exists():
+                      subs_to_embed.append((my_srt, "mya", "Myanmar (MMSub)"))
+                  if want_en and en_srt and en_srt.exists():
+                      subs_to_embed.append((en_srt, "eng", "English"))
+
+                  if subs_to_embed:
+                      tmp_mp4 = media.with_suffix(".muxed.mp4")
+                      ff_cmd = ["ffmpeg", "-y", "-i", str(media)]
+                      for sub_path, _, _ in subs_to_embed:
+                          ff_cmd.extend(["-i", str(sub_path)])
+                      ff_cmd.extend(["-map", "0:v?", "-map", "0:a?"])
+                      for idx in range(len(subs_to_embed)):
+                          ff_cmd.extend(["-map", str(idx + 1)])
+                      ff_cmd.extend(["-c", "copy", "-c:s", "mov_text"])
+                      for idx, (_, iso_lang, title) in enumerate(subs_to_embed):
+                          ff_cmd.extend([
+                              f"-metadata:s:s:{idx}", f"language={iso_lang}",
+                              f"-metadata:s:s:{idx}", f"title={title}",
+                          ])
+                      ff_cmd.append(str(tmp_mp4))
+                      mux = run_cmd(ff_cmd, check=False)
+                      if mux.returncode == 0 and tmp_mp4.exists() and tmp_mp4.stat().st_size > 0:
+                          tmp_mp4.replace(media)
+                          sub_status += " + Embedded"
+                      else:
+                          tmp_mp4.unlink(missing_ok=True)
+                          print(f"Warning: soft-subtitle embedding failed for {media.name}; keeping external .srt.", flush=True)
+
+              size_mb = media.stat().st_size / (1024 * 1024)
+              summary_rows.append(f"| `{media.name}` | {size_mb:.2f} MB | {sub_status} |")
+
+          manifest_lines = [
+              "TubeVault MMSub - GitHub Actions Download Manifest",
+              f"Source URL: {url}",
+              f"Quality: {quality}",
+              f"Subtitle Language: {subtitle_lang}",
+              f"Max Items: {max_items}",
+              "",
+              "Files:",
+          ]
+          for p in sorted(artifact_dir.iterdir()):
+              if p.is_file():
+                  manifest_lines.append(f"- {p.name} ({p.stat().st_size} bytes)")
+          (artifact_dir / "MANIFEST.txt").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write("## TubeVault MMSub Download Summary\n\n")
+                  fh.write(f"- **Source:** `{url}`\n")
+                  fh.write(f"- **Quality:** `{quality}` | **Subtitles:** `{subtitle_lang}` | **Max Items:** `{max_items}`\n\n")
+                  fh.write("| File | Size | Subtitles |\n")
+                  fh.write("| --- | ---: | --- |\n")
+                  for row in summary_rows:
+                      fh.write(row + "\n")
+          PYEOF
+
+      - name: Upload downloaded media & subtitles artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tubevault-download-${{ github.run_number }}
+          path: yt-artifact/
+          retention-days: 7
+          if-no-files-found: error

@@ -3,20 +3,14 @@ import { Header, type ActiveTab } from './components/Header';
 import { ExploreTab, type DownloadSettings } from './components/ExploreTab';
 import { WorkflowQueueTab } from './components/WorkflowQueueTab';
 import { LibraryTab } from './components/LibraryTab';
-import { CloudTab } from './components/CloudTab';
 import {
   createJob,
   fetchHealth,
   fetchJobs,
-  generateSubtitles,
-  getApiBase,
   inspectUrl,
-  resetApiBase,
-  setApiBase,
 } from './lib/api';
 import type {
   CreateJobRequest,
-  GenerateSubtitlesRequest,
   HealthResponse,
   InspectResponse,
   JobState,
@@ -25,10 +19,7 @@ import type {
 const DEFAULT_SETTINGS: DownloadSettings = {
   quality: '1080p',
   subtitleLang: 'my',
-  subtitleMode: 'auto_with_ai_fallback',
-  whisperModel: 'base',
-  aiProvider: 'auto',
-  aiApiKey: '',
+  subtitleMode: 'auto_with_translate_fallback',
   embedSubtitles: true,
   useArchive: true,
   cookiesBrowser: 'none',
@@ -37,7 +28,6 @@ const DEFAULT_SETTINGS: DownloadSettings = {
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('explore');
-  const [apiBase, setApiBaseState] = useState<string>(() => getApiBase());
 
   // Health state
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -57,10 +47,6 @@ export function App() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [startingJob, setStartingJob] = useState(false);
   const [startJobError, setStartJobError] = useState<string | null>(null);
-  const [generatingSubtitles, setGeneratingSubtitles] = useState(false);
-  const [generateSubtitlesError, setGenerateSubtitlesError] = useState<string | null>(
-    null,
-  );
 
   const loadHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -74,9 +60,8 @@ export function App() {
           : { ...prev, outputDir: data.default_output_dir || '' },
       );
     } catch (err) {
-      setHealth(null);
       setHealthError(
-        err instanceof Error ? err.message : 'Unable to reach local AI engine',
+        err instanceof Error ? err.message : 'Unable to reach backend API',
       );
     } finally {
       setHealthLoading(false);
@@ -97,20 +82,6 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void loadHealth();
-    void loadJobs();
-  }, [apiBase, loadHealth, loadJobs]);
-
-  const handleSaveApiBase = useCallback((nextBase: string) => {
-    const saved = setApiBase(nextBase);
-    setApiBaseState(saved);
-    void loadHealth();
-    void loadJobs();
-  }, [loadHealth, loadJobs]);
-
-  const handleResetApiBase = useCallback(() => {
-    const fallback = resetApiBase();
-    setApiBaseState(fallback);
     void loadHealth();
     void loadJobs();
   }, [loadHealth, loadJobs]);
@@ -149,13 +120,12 @@ export function App() {
           output_dir: settings.outputDir.trim() || undefined,
         });
         setInspectData(res);
+        // Auto-select single video or all public non-downloaded items (up to sensible default)
         if (res.source_type === 'video' && res.items.length > 0) {
           setSelectedIds(new Set([res.items[0].id]));
         } else {
           const initial = res.items
-            .filter(
-              (item) => item.availability !== 'members_only' && !item.already_downloaded,
-            )
+            .filter((item) => item.availability !== 'members_only' && !item.already_downloaded)
             .map((item) => item.id);
           setSelectedIds(
             new Set(
@@ -171,7 +141,7 @@ export function App() {
         setInspectError(
           err instanceof Error
             ? err.message
-            : 'Failed to inspect YouTube URL. Check the link or start the local engine.',
+            : 'Failed to inspect YouTube URL. Check the link and try again.',
         );
       } finally {
         setInspectLoading(false);
@@ -215,7 +185,8 @@ export function App() {
       try {
         const created = await createJob({
           ...payload,
-          output_dir: payload.output_dir || health?.default_output_dir || '',
+          output_dir:
+            payload.output_dir || health?.default_output_dir || '',
         });
         handleJobUpdated(created);
         setSelectedJobId(created.id);
@@ -231,36 +202,12 @@ export function App() {
     [handleJobUpdated, health?.default_output_dir],
   );
 
-  const handleGenerateSubtitles = useCallback(
-    async (payload: GenerateSubtitlesRequest) => {
-      setGeneratingSubtitles(true);
-      setGenerateSubtitlesError(null);
-      try {
-        const created = await generateSubtitles(payload);
-        handleJobUpdated(created);
-        setSelectedJobId(created.id);
-        setActiveTab('workflow');
-      } catch (err) {
-        setGenerateSubtitlesError(
-          err instanceof Error
-            ? err.message
-            : 'Failed to start AI Myanmar subtitle generation job',
-        );
-      } finally {
-        setGeneratingSubtitles(false);
-      }
-    },
-    [handleJobUpdated],
-  );
-
   const handleOpenLibrary = useCallback((dir: string) => {
     if (dir) {
       setSettings((prev) => ({ ...prev, outputDir: dir }));
     }
     setActiveTab('library');
   }, []);
-
-  const engineOffline = Boolean(healthError);
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -282,13 +229,6 @@ export function App() {
             onUrlInputChange={setUrlInput}
             settings={settings}
             onSettingsChange={handleSettingsChange}
-            health={health}
-            engineOffline={engineOffline}
-            onReconnect={() => {
-              void loadHealth();
-              void loadJobs();
-            }}
-            onOpenCloud={() => setActiveTab('cloud')}
             inspectData={inspectData}
             inspectLoading={inspectLoading}
             inspectError={inspectError}
@@ -320,29 +260,7 @@ export function App() {
           <LibraryTab
             outputDir={settings.outputDir || health?.default_output_dir || ''}
             onOutputDirChange={(dir) => handleSettingsChange({ outputDir: dir })}
-            settings={settings}
-            onSettingsChange={handleSettingsChange}
-            onGenerateSubtitles={handleGenerateSubtitles}
-            generatingSubtitles={generatingSubtitles}
-            generateError={generateSubtitlesError}
-            engineOffline={engineOffline}
-            onOpenCloud={() => setActiveTab('cloud')}
             onGoExplore={() => setActiveTab('explore')}
-          />
-        )}
-
-        {activeTab === 'cloud' && (
-          <CloudTab
-            health={health}
-            healthError={healthError}
-            healthLoading={healthLoading}
-            apiBase={apiBase}
-            onSaveApiBase={handleSaveApiBase}
-            onResetApiBase={handleResetApiBase}
-            onTestConnection={() => {
-              void loadHealth();
-              void loadJobs();
-            }}
           />
         )}
       </main>
@@ -352,12 +270,10 @@ export function App() {
           <div className="flex items-center gap-2">
             <span className="font-semibold text-slate-300">TubeVault MMSub</span>
             <span>·</span>
-            <span className="font-myanmar">
-              AI Whisper မြန်မာစာတန်းထိုး YouTube Downloader Studio
-            </span>
+            <span className="font-myanmar">မြန်မာစာတန်းထိုး YouTube Downloader Studio</span>
           </div>
           <div className="font-mono text-[10px] text-slate-500">
-            5-Stage Pipeline: Inspect → Download → Merge → AI Whisper MMSub → Verify
+            5-Stage Pipeline: Inspect → Download → Merge → MMSub → Verify
           </div>
         </div>
       </footer>

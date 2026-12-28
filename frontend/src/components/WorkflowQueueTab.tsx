@@ -124,19 +124,6 @@ function formatSubtitleBadge(item: JobItemState): {
   const hasMySrt = item.subtitle_files?.some((f) => f.toLowerCase().endsWith('.my.srt'));
   if (info) {
     const lower = info.toLowerCase();
-    if (lower.startsWith('mmsub')) {
-      return {
-        label: info,
-        tone: lower.includes('whisper') || lower.includes('gemini') || lower.includes('openai')
-          ? 'emerald'
-          : lower.includes('translat')
-            ? 'amber'
-            : 'emerald',
-      };
-    }
-    if (lower.includes('whisper')) {
-      return { label: `MMSub · ${info}`, tone: 'emerald' };
-    }
     if (lower.includes('translat')) {
       return { label: `MMSub (Translated) · ${info}`, tone: 'amber' };
     }

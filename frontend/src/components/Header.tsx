@@ -1,18 +1,16 @@
 import {
   Activity,
-  AlertTriangle,
   CheckCircle2,
-  Cloud,
   Compass,
-  Cpu,
   FolderDown,
   Play,
   RefreshCw,
+  AlertTriangle,
+  WifiOff,
 } from 'lucide-react';
 import type { HealthResponse } from '../types/api';
-import { isLocalHostOrigin } from '../lib/api';
 
-export type ActiveTab = 'explore' | 'workflow' | 'library' | 'cloud';
+export type ActiveTab = 'explore' | 'workflow' | 'library';
 
 interface HeaderProps {
   activeTab: ActiveTab;
@@ -35,9 +33,6 @@ export function Header({
   activeJobCount,
   totalJobCount,
 }: HeaderProps) {
-  const connected = Boolean(health && !healthError);
-  const remoteHost = !isLocalHostOrigin();
-
   const tabs: Array<{
     id: ActiveTab;
     label: string;
@@ -54,7 +49,6 @@ export function Header({
       badgeActive: activeJobCount > 0,
     },
     { id: 'library', label: 'Library', icon: FolderDown },
-    { id: 'cloud', label: 'Cloud / Repo', icon: Cloud },
   ];
 
   return (
@@ -68,7 +62,7 @@ export function Header({
         >
           <div className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#ff3b5c] via-[#f43f5e] to-amber-500 p-[1px] shadow-glowCrimson">
             <div className="flex h-full w-full items-center justify-center rounded-[11px] bg-[#111520] transition group-hover:bg-[#161b29]">
-              <Play className="h-4 w-4 translate-x-[1px] fill-[#ff3b5c] text-[#ff3b5c]" />
+              <Play className="h-4 w-4 fill-[#ff3b5c] text-[#ff3b5c] translate-x-[1px]" />
             </div>
           </div>
           <div>
@@ -81,7 +75,7 @@ export function Header({
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              AI Whisper &amp; Myanmar Subtitle Studio
+              Channel &amp; Playlist Studio Pipeline
             </p>
           </div>
         </button>
@@ -89,7 +83,7 @@ export function Header({
         {/* Navigation Tabs */}
         <nav
           aria-label="Primary navigation"
-          className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#111520]/90 p-1 lg:order-2 lg:w-auto"
+          className="order-3 flex w-full items-center gap-1 rounded-xl border border-white/[0.08] bg-[#111520]/90 p-1 sm:order-2 sm:w-auto"
         >
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -99,7 +93,7 @@ export function Header({
                 key={tab.id}
                 type="button"
                 onClick={() => onTabChange(tab.id)}
-                className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition sm:flex-initial sm:gap-2 sm:px-3.5 sm:text-sm ${
+                className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition sm:flex-initial sm:text-sm ${
                   isActive
                     ? 'bg-white/[0.1] text-white shadow-sm ring-1 ring-white/[0.1]'
                     : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
@@ -130,90 +124,58 @@ export function Header({
           })}
         </nav>
 
-        {/* Backend Health & Connection Mode Pill */}
-        <div className="order-2 flex items-center gap-1.5 lg:order-3">
-          <div
-            className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition ${
+        {/* Backend Health Status Pill */}
+        <div className="order-2 flex items-center gap-2 sm:order-3">
+          <button
+            type="button"
+            onClick={onRefreshHealth}
+            title={
+              health
+                ? `Backend online • yt-dlp ${health.yt_dlp} • FFmpeg: ${health.ffmpeg ?? 'Not found'} • Click to refresh`
+                : healthError ?? 'Checking backend health...'
+            }
+            className={`group flex items-center gap-2.5 rounded-xl border px-3 py-1.5 text-xs transition ${
               healthError
-                ? 'border-sky-500/35 bg-sky-500/10 text-sky-200'
-                : 'border-white/[0.08] bg-[#111520]/90 text-slate-200'
+                ? 'border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/15'
+                : 'border-white/[0.08] bg-[#111520]/90 text-slate-200 hover:border-white/[0.16]'
             }`}
           >
             {healthError ? (
-              <button
-                type="button"
-                onClick={() => onTabChange('cloud')}
-                title="Local engine not detected — click to configure Engine URL or use GitHub Actions Cloud Mode"
-                className="flex items-center gap-2 text-left transition hover:text-white"
-              >
-                <span className="h-2 w-2 animate-pulse rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]" />
-                <span className="font-semibold">
-                  {remoteHost ? 'Cloud Mode (GitHub Pages)' : 'Cloud Mode / Offline'}
-                </span>
-              </button>
-            ) : connected && health ? (
-              <button
-                type="button"
-                onClick={() => onTabChange('cloud')}
-                title={`Local Engine Connected • yt-dlp ${health.yt_dlp} • FFmpeg: ${health.ffmpeg ?? 'Not found'} • Whisper: ${health.whisper_available ? `Ready (${health.whisper_device || 'cpu'})` : 'Unavailable'}`}
-                className="flex flex-wrap items-center gap-2 text-left"
-              >
+              <>
+                <WifiOff className="h-3.5 w-3.5 text-rose-400" />
+                <span className="font-medium">API Offline</span>
+              </>
+            ) : health ? (
+              <>
                 <span className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]" />
-                  <span className="hidden font-semibold text-emerald-300 xl:inline">
-                    Local Engine Connected
-                  </span>
+                  <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
                   <span className="font-mono text-[11px] text-slate-300">
                     yt-dlp {health.yt_dlp}
                   </span>
                 </span>
-
-                <span className="hidden h-3 w-px bg-white/10 sm:inline-block" />
-
+                <span className="h-3 w-px bg-white/10" />
                 {health.ffmpeg ? (
-                  <span className="hidden items-center gap-1 font-medium text-emerald-300 sm:flex">
+                  <span className="flex items-center gap-1 font-medium text-emerald-300">
                     <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                     <span className="hidden md:inline">FFmpeg Ready</span>
                     <span className="md:hidden">FFmpeg</span>
                   </span>
                 ) : (
-                  <span className="hidden items-center gap-1 font-medium text-amber-300 sm:flex">
+                  <span className="flex items-center gap-1 font-medium text-amber-300">
                     <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
                     <span>No FFmpeg</span>
                   </span>
                 )}
-
-                {health.whisper_available && (
-                  <>
-                    <span className="hidden h-3 w-px bg-white/10 sm:inline-block" />
-                    <span
-                      title={`faster-whisper active on ${health.whisper_device || 'cpu'}`}
-                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-300"
-                    >
-                      <Cpu className="h-3 w-3 text-emerald-400" />
-                      <span>AI Whisper Ready</span>
-                    </span>
-                  </>
-                )}
-              </button>
+              </>
             ) : (
               <span className="text-slate-400">Connecting...</span>
             )}
-
-            <button
-              type="button"
-              onClick={onRefreshHealth}
-              title="Refresh engine health"
-              aria-label="Refresh engine health"
-              className="ml-0.5 rounded-md p-1 text-slate-400 transition hover:bg-white/[0.08] hover:text-white"
-            >
-              <RefreshCw
-                className={`h-3 w-3 ${
-                  healthLoading ? 'animate-spin text-[#ff3b5c]' : ''
-                }`}
-              />
-            </button>
-          </div>
+            <RefreshCw
+              className={`h-3 w-3 text-slate-400 transition group-hover:text-white ${
+                healthLoading ? 'animate-spin text-[#ff3b5c]' : ''
+              }`}
+            />
+          </button>
         </div>
       </div>
     </header>

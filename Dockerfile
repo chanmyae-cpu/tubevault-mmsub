@@ -9,19 +9,17 @@ RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Python 3.12 runtime with FFmpeg, OpenMP runtime libs, Deno, and faster-whisper
+# Stage 2: Python 3.12 runtime with FFmpeg and Deno for yt-dlp
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
     PORT=8000 \
-    TUBEVAULT_OUTPUT_DIR=/downloads \
-    HF_HOME=/cache/huggingface \
-    HF_HUB_DISABLE_TELEMETRY=1
+    TUBEVAULT_OUTPUT_DIR=/downloads
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates libgomp1 \
+    && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy Deno binary (used by yt-dlp for YouTube JS challenge solving)
@@ -31,15 +29,14 @@ WORKDIR /app
 
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r backend/requirements.txt "faster-whisper>=1.1.0" \
-    && python -c "import faster_whisper, numpy, fastapi, yt_dlp; print('faster-whisper ready:', faster_whisper.__version__)"
+    && pip install --no-cache-dir -r backend/requirements.txt
 
 COPY backend/ ./backend/
 COPY run.py ./run.py
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-RUN mkdir -p /downloads /cache/huggingface
-VOLUME ["/downloads", "/cache/huggingface"]
+RUN mkdir -p /downloads
+VOLUME ["/downloads"]
 
 EXPOSE 8000
 

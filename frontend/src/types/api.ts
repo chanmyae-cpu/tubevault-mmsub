@@ -1,13 +1,7 @@
 export type CookiesBrowser = 'none' | 'chrome' | 'edge' | 'firefox' | 'brave';
 export type VideoQuality = '1080p' | '720p' | 'best' | 'audio';
 export type SubtitleLang = 'none' | 'my' | 'en' | 'my+en';
-export type SubtitleMode =
-  | 'auto_with_ai_fallback'
-  | 'ai_whisper_translate'
-  | 'auto_with_translate_fallback'
-  | 'youtube_only';
-export type WhisperModel = 'tiny' | 'base' | 'small';
-export type AiProvider = 'auto' | 'gemini' | 'openai' | 'google_free';
+export type SubtitleMode = 'auto_with_translate_fallback' | 'youtube_only';
 export type SourceType = 'channel' | 'playlist' | 'video';
 export type AvailabilityStatus = 'public' | 'members_only' | 'unknown';
 
@@ -35,11 +29,6 @@ export interface HealthResponse {
   yt_dlp: string;
   ffmpeg: string | null;
   default_output_dir: string;
-  whisper_available?: boolean;
-  whisper_device?: string;
-  ai_translate_providers?: string[];
-  gemini_key_configured?: boolean;
-  openai_key_configured?: boolean;
 }
 
 export interface InspectRequest {
@@ -83,25 +72,10 @@ export interface CreateJobRequest {
   quality: VideoQuality;
   subtitle_lang: SubtitleLang;
   subtitle_mode: SubtitleMode;
-  whisper_model?: WhisperModel;
-  ai_provider?: AiProvider;
-  ai_api_key?: string;
-  ai_model?: string;
   embed_subtitles: boolean;
   cookies_browser: CookiesBrowser;
   output_dir: string;
   use_archive: boolean;
-}
-
-export interface GenerateSubtitlesRequest {
-  file_paths: string[];
-  subtitle_lang: Exclude<SubtitleLang, 'none'>;
-  whisper_model: WhisperModel;
-  ai_provider: AiProvider;
-  ai_api_key?: string;
-  ai_model?: string;
-  embed_subtitles: boolean;
-  output_dir?: string;
 }
 
 export interface JobProgress {
@@ -167,44 +141,4 @@ export interface DownloadsResponse {
   output_dir: string;
   total_size_bytes: number;
   files: DownloadedFileInfo[];
-}
-
-export interface DownloadFolderInfo {
-  name: string;
-  path: string;
-  video_count: number;
-  missing_mmsub_count: number;
-}
-
-export interface DownloadFoldersResponse {
-  folders: DownloadFolderInfo[];
-}
-
-export interface GitHubWorkflowRun {
-  id: number;
-  name: string | null;
-  display_title?: string;
-  run_number: number;
-  status: string | null;
-  conclusion: string | null;
-  html_url: string;
-  created_at: string;
-  updated_at: string;
-  event: string;
-  head_branch: string | null;
-}
-
-export interface GitHubWorkflowRunsResponse {
-  total_count: number;
-  workflow_runs: GitHubWorkflowRun[];
-}
-
-export interface GitHubDispatchInputs {
-  url: string;
-  quality: VideoQuality;
-  subtitle_lang: SubtitleLang;
-  max_items: string;
-  embed_subtitles: boolean;
-  use_ai_whisper: boolean;
-  whisper_model?: 'tiny' | 'base';
 }

@@ -16,6 +16,8 @@ import httpx
 from .config import get_yt_dlp_cmd
 
 TRANSLATE_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
+TRANSLATE_FALLBACK_ENDPOINT = "https://clients5.google.com/translate_a/t"
+FALLBACK_USER_AGENT = "Mozilla/5.0"
 
 SRT_TIME_RE = re.compile(
     r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"
@@ -230,6 +232,71 @@ def _extract_translated_text(payload: object) -> str:
     return "".join(segments)
 
 
+def _extract_clients5_translated_text(payload: object) -> str:
+    """Extract translated text from Google Translate clients5/translate_a/t JSON.
+
+    Supports both ``["text"]`` and ``[["text", "lang"]]`` payload shapes.
+    """
+    if not isinstance(payload, list) or not payload:
+        raise ValueError("Unexpected clients5 Google Translate response structure.")
+
+    segments: list[str] = []
+    for item in payload:
+        if isinstance(item, str):
+            segments.append(item)
+        elif isinstance(item, list) and item and isinstance(item[0], str):
+            segments.append(item[0])
+
+    if not segments:
+        raise ValueError("Unexpected clients5 Google Translate response structure.")
+    return "".join(segments)
+
+
+def _request_clients5_translate(
+    text: str,
+    client: httpx.Client,
+    source_lang: str = "en",
+    target_lang: str = "my",
+    max_retries: int = 2,
+    retry_delay: float = 0.6,
+) -> str:
+    """Fallback translation call via clients5.google.com/translate_a/t."""
+    params = {
+        "client": "dict-chrome-ex",
+        "sl": source_lang,
+        "tl": target_lang,
+    }
+    headers = {"User-Agent": FALLBACK_USER_AGENT}
+    attempts = max(1, max_retries)
+    last_exc: Optional[Exception] = None
+
+    for attempt in range(attempts):
+        try:
+            resp = client.post(
+                TRANSLATE_FALLBACK_ENDPOINT,
+                params=params,
+                data={"q": text},
+                headers=headers,
+                timeout=20.0,
+            )
+            if resp.status_code in (403, 429) or resp.status_code >= 500:
+                raise httpx.HTTPStatusError(
+                    f"HTTP {resp.status_code} from clients5 translate endpoint",
+                    request=resp.request,
+                    response=resp,
+                )
+            resp.raise_for_status()
+            return _extract_clients5_translated_text(resp.json())
+        except (httpx.HTTPError, ValueError) as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                time.sleep(retry_delay * (2**attempt))
+            else:
+                break
+
+    raise RuntimeError(f"clients5 fallback failed after {attempts} attempts: {last_exc}")
+
+
 def _request_google_translate(
     text: str,
     client: httpx.Client,
@@ -238,7 +305,7 @@ def _request_google_translate(
     max_retries: int = 3,
     retry_delay: float = 0.6,
 ) -> str:
-    """Call Google Translate web endpoint with retry & clean error handling."""
+    """Call Google Translate gtx endpoint with automatic retry and clients5 fallback."""
     params = {
         "client": "gtx",
         "sl": source_lang,
@@ -250,6 +317,13 @@ def _request_google_translate(
     for attempt in range(max_retries):
         try:
             resp = client.get(TRANSLATE_ENDPOINT, params=params, timeout=20.0)
+            if resp.status_code == 403:
+                last_exc = httpx.HTTPStatusError(
+                    "HTTP 403 from translate endpoint",
+                    request=resp.request,
+                    response=resp,
+                )
+                break
             if resp.status_code == 429 or resp.status_code >= 500:
                 raise httpx.HTTPStatusError(
                     f"HTTP {resp.status_code} from translate endpoint",
@@ -264,7 +338,21 @@ def _request_google_translate(
                 time.sleep(retry_delay * (2**attempt))
             else:
                 break
-    raise RuntimeError(f"Google Translate request failed after {max_retries} attempts: {last_exc}")
+
+    try:
+        return _request_clients5_translate(
+            text=text,
+            client=client,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            max_retries=max(1, min(max_retries, 2)),
+            retry_delay=retry_delay,
+        )
+    except RuntimeError as fallback_exc:
+        raise RuntimeError(
+            f"Google Translate request failed after {max_retries} attempts "
+            f"(primary: {last_exc}; {fallback_exc})"
+        ) from fallback_exc
 
 
 def translate_batch_google(

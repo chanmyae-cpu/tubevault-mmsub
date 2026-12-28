@@ -10,11 +10,12 @@ export default {
       },
       colors: {
         obsidian: {
-          950: '#090b10',
-          900: '#0d1018',
-          850: '#111520',
-          800: '#161b29',
-          750: '#1d2436',
+          975: '#05070e',
+          950: '#080b14',
+          900: '#0c101d',
+          850: '#101627',
+          800: '#151c31',
+          750: '#1c2540',
         },
         crimson: {
           400: '#fb7185',
@@ -23,9 +24,13 @@ export default {
         },
       },
       boxShadow: {
-        studio: '0 20px 50px -20px rgba(0, 0, 0, 0.75)',
-        glowCrimson: '0 0 24px -4px rgba(255, 59, 92, 0.45)',
-        glowEmerald: '0 0 20px -4px rgba(16, 185, 129, 0.35)',
+        studio:
+          '0 28px 65px -24px rgba(0, 0, 0, 0.85), 0 10px 26px -12px rgba(2, 6, 23, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+        floating:
+          '0 22px 50px -18px rgba(0, 0, 0, 0.78), 0 4px 16px -6px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
+        glowCrimson: '0 0 28px -4px rgba(255, 59, 92, 0.48)',
+        glowEmerald: '0 0 24px -4px rgba(16, 185, 129, 0.4)',
+        glowSky: '0 0 24px -4px rgba(56, 189, 248, 0.35)',
       },
       keyframes: {
         shimmer: {
@@ -33,8 +38,8 @@ export default {
           '100%': { backgroundPosition: '200% 0' },
         },
         pulseRing: {
-          '0%, 100%': { boxShadow: '0 0 0 0 rgba(255, 59, 92, 0.45)' },
-          '50%': { boxShadow: '0 0 0 6px rgba(255, 59, 92, 0)' },
+          '0%, 100%': { transform: 'scale(1)', opacity: '1' },
+          '50%': { transform: 'scale(1.06)', opacity: '0.88' },
         },
       },
       animation: {

@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
   Check,
@@ -16,6 +17,7 @@ import {
   Loader2,
   Lock,
   Music,
+  Play,
   PlayCircle,
   Search,
   Sparkles,
@@ -34,6 +36,7 @@ import type {
   VideoQuality,
 } from '../types/api';
 import { formatDuration, formatUploadDate } from '../lib/format';
+import { TiltCard } from './TiltCard';
 
 export interface DownloadSettings {
   quality: VideoQuality;
@@ -62,6 +65,9 @@ interface ExploreTabProps {
   startingJob: boolean;
   startJobError: string | null;
   onStartWorkflow: (payload: CreateJobRequest) => void;
+  demoMode: boolean;
+  isOffline: boolean;
+  onTryDemo: () => void;
 }
 
 type StatusFilter = 'all' | 'not_downloaded' | 'public_only';
@@ -81,7 +87,12 @@ const QUALITY_OPTIONS: Array<{
   sublabel: string;
   badge?: string;
 }> = [
-  { value: '1080p', label: '1080p MP4', sublabel: 'Full HD H.264 + AAC', badge: 'Recommended' },
+  {
+    value: '1080p',
+    label: '1080p MP4',
+    sublabel: 'Full HD H.264 + AAC',
+    badge: 'Recommended',
+  },
   { value: '720p', label: '720p MP4', sublabel: 'Balanced size & speed' },
   { value: 'best', label: 'Best up to 4K', sublabel: 'Highest available stream' },
   { value: 'audio', label: 'Audio Only (M4A)', sublabel: 'Compact podcast / music' },
@@ -139,7 +150,11 @@ export function ExploreTab({
   startingJob,
   startJobError,
   onStartWorkflow,
+  demoMode,
+  isOffline,
+  onTryDemo,
 }: ExploreTabProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
@@ -150,8 +165,13 @@ export function ExploreTab({
     const q = searchQuery.trim().toLowerCase();
     return inspectData.items.filter((item) => {
       if (statusFilter === 'not_downloaded' && item.already_downloaded) return false;
-      if (statusFilter === 'public_only' && item.availability === 'members_only') return false;
-      if (q && !item.title.toLowerCase().includes(q) && !item.id.toLowerCase().includes(q)) {
+      if (statusFilter === 'public_only' && item.availability === 'members_only')
+        return false;
+      if (
+        q &&
+        !item.title.toLowerCase().includes(q) &&
+        !item.id.toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
@@ -229,26 +249,37 @@ export function ExploreTab({
         ? 'Playlist'
         : 'Video';
 
-  const wholeSourceCta =
-    inspectData?.source_type === 'channel'
-      ? 'Start Whole Channel Workflow'
+  const wholeSourceCta = demoMode
+    ? `Run Demo Whole ${sourceLabel}`
+    : inspectData?.source_type === 'channel'
+      ? 'Download Whole Channel'
       : inspectData?.source_type === 'playlist'
-        ? 'Start Whole Playlist Workflow'
-        : 'Start Video Workflow';
+        ? 'Download Whole Playlist'
+        : 'Download Video';
 
   return (
     <div className="space-y-6">
-      {/* URL Inspect Bar */}
-      <section className="studio-card relative overflow-hidden rounded-2xl p-4 shadow-studio sm:p-6">
-        <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-[#ff3b5c]/[0.07] blur-3xl" />
+      {/* URL Inspect Spatial Bar */}
+      <section className="studio-card relative overflow-hidden rounded-2xl p-4 sm:p-6">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-[#ff3b5c]/[0.08] blur-3xl"
+        />
         <div className="relative space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-2">
             <div>
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-[#ff3b5c]/25 bg-[#ff3b5c]/10 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#fb7185]">
-                <Sparkles className="h-3 w-3" />
-                Step 1 · Inspect Source
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#ff3b5c]/30 bg-[#ff3b5c]/15 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#fb7185]">
+                  <Sparkles className="h-3 w-3" />
+                  Step 1 · Inspect Source
+                </span>
+                {demoMode && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                    Interactive Demo
+                  </span>
+                )}
               </div>
-              <h1 className="mt-1.5 text-lg font-bold tracking-tight text-white sm:text-xl">
+              <h1 className="mt-1.5 text-lg font-extrabold tracking-tight text-white sm:text-xl">
                 Browse any YouTube Channel, Playlist, or Video
               </h1>
             </div>
@@ -263,7 +294,7 @@ export function ExploreTab({
                     onInspect(ex.url);
                   }}
                   disabled={inspectLoading}
-                  className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 font-mono text-[11px] text-slate-300 transition hover:border-[#ff3b5c]/40 hover:bg-[#ff3b5c]/10 hover:text-white disabled:opacity-50"
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 font-mono text-[11px] text-slate-200 transition hover:border-[#ff3b5c]/45 hover:bg-[#ff3b5c]/15 hover:text-white disabled:opacity-50"
                 >
                   {ex.label}
                 </button>
@@ -281,7 +312,7 @@ export function ExploreTab({
                 onChange={(e) => onUrlInputChange(e.target.value)}
                 placeholder="Paste @ChannelHandle, youtube.com/@channel, playlist URL, or video link..."
                 aria-label="YouTube Channel, Playlist, or Video URL"
-                className="h-12 w-full rounded-xl border border-white/[0.1] bg-[#090b10]/90 pl-10 pr-10 text-sm text-white placeholder-slate-500 transition focus:border-[#ff3b5c]/60 focus:bg-[#0b0e16]"
+                className="h-12 w-full rounded-xl border border-white/[0.11] bg-[#060912]/90 pl-10 pr-10 text-sm text-white placeholder-slate-500 transition focus:border-[#ff3b5c]/65 focus:bg-[#080c17]"
               />
               {urlInput && (
                 <button
@@ -295,10 +326,10 @@ export function ExploreTab({
               )}
             </div>
 
-            {/* Browser Cookies Selector */}
+            {/* Browser Cookies Selector + Inspect CTA */}
             <div className="flex items-center gap-2 sm:w-auto">
               <div
-                className="relative flex h-12 flex-1 items-center rounded-xl border border-white/[0.1] bg-[#090b10]/90 px-3 sm:w-44 sm:flex-none"
+                className="relative flex h-12 flex-1 items-center rounded-xl border border-white/[0.11] bg-[#060912]/90 px-3 sm:w-44 sm:flex-none"
                 title="Optional browser cookies for members-only or age-restricted videos/captions"
               >
                 <Cookie className="mr-2 h-4 w-4 shrink-0 text-amber-400/90" />
@@ -316,7 +347,7 @@ export function ExploreTab({
                     <option
                       key={opt.value}
                       value={opt.value}
-                      className="bg-[#111520] text-slate-100"
+                      className="bg-[#0c101d] text-slate-100"
                     >
                       {opt.label}
                     </option>
@@ -324,7 +355,6 @@ export function ExploreTab({
                 </select>
               </div>
 
-              {/* Inspect CTA */}
               <button
                 type="submit"
                 disabled={inspectLoading || !urlInput.trim()}
@@ -380,10 +410,7 @@ export function ExploreTab({
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {Array.from({ length: 6 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="studio-surface overflow-hidden rounded-2xl p-3"
-                >
+                <div key={idx} className="studio-surface overflow-hidden rounded-2xl p-3">
                   <div className="skeleton-shimmer aspect-video animate-shimmer rounded-xl" />
                   <div className="mt-3 skeleton-shimmer h-4 w-11/12 animate-shimmer rounded" />
                   <div className="mt-2 skeleton-shimmer h-3 w-1/2 animate-shimmer rounded" />
@@ -402,49 +429,85 @@ export function ExploreTab({
         </div>
       )}
 
-      {/* Empty Onboarding State */}
+      {/* Spatial Onboarding Showcase Cards */}
       {!inspectLoading && !inspectData && (
-        <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div className="studio-surface rounded-2xl p-5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#ff3b5c]/30 bg-[#ff3b5c]/10 text-[#fb7185]">
-              <Tv className="h-5 w-5" />
-            </div>
-            <h2 className="mt-4 text-sm font-bold text-white">
-              Channel &amp; Playlist Browser
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-              Inspect every upload on a YouTube channel or playlist with thumbnails,
-              durations, archive status, and one-click bulk or selective video picking.
-            </p>
+        <section className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {[
+              {
+                icon: Tv,
+                accent: 'border-[#ff3b5c]/35 bg-[#ff3b5c]/15 text-[#fb7185]',
+                title: 'Channel & Playlist Browser',
+                desc: 'Inspect every upload on a YouTube channel or playlist with 3D spatial cards, durations, archive status, and one-click bulk or selective video picking.',
+              },
+              {
+                icon: Languages,
+                accent: 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300',
+                title: 'Myanmar Subtitles (MMSub)',
+                badge: 'မြန်မာ',
+                desc: 'Pulls Burmese captions or auto-translates English tracks into clean, deduplicated UTF-8 .my.srt files and embeds soft subtitles straight into MP4.',
+              },
+              {
+                icon: PlayCircle,
+                accent: 'border-sky-400/35 bg-sky-500/15 text-sky-300',
+                title: 'Live 5-Stage Visual Pipeline',
+                desc: 'Track every video in real time through Inspect, Download, FFmpeg Merge, Myanmar Subtitle Generation, and Final Verification over live SSE telemetry.',
+              },
+            ].map((card, index) => {
+              const Icon = card.icon;
+              return (
+                <motion.div
+                  key={card.title}
+                  initial={
+                    prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 18 }
+                  }
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    duration: 0.35,
+                    delay: prefersReducedMotion ? 0 : index * 0.07,
+                    ease: 'easeOut',
+                  }}
+                >
+                  <TiltCard className="studio-surface h-full rounded-2xl p-5">
+                    <div
+                      className={`flex h-11 w-11 items-center justify-center rounded-xl border ${card.accent}`}
+                    >
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <h2 className="mt-4 flex items-center gap-2 text-sm font-bold text-white">
+                      <span>{card.title}</span>
+                      {card.badge && (
+                        <span className="font-myanmar text-xs font-semibold text-emerald-300">
+                          {card.badge}
+                        </span>
+                      )}
+                    </h2>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                      {card.desc}
+                    </p>
+                  </TiltCard>
+                </motion.div>
+              );
+            })}
           </div>
-          <div className="studio-surface rounded-2xl p-5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-              <Languages className="h-5 w-5" />
+
+          {isOffline && (
+            <div className="studio-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-4">
+              <div className="text-xs text-slate-300">
+                <span className="font-bold text-white">Want to preview right now?</span>{' '}
+                Load the curated <code className="font-mono text-emerald-300">@TechSkyEH</code>{' '}
+                demo channel to test 3D selection &amp; the animated 5-stage pipeline.
+              </div>
+              <button
+                type="button"
+                onClick={onTryDemo}
+                className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/25"
+              >
+                <Play className="h-3.5 w-3.5 fill-emerald-300 text-emerald-300" />
+                Try Interactive Demo
+              </button>
             </div>
-            <h2 className="mt-4 flex items-center gap-2 text-sm font-bold text-white">
-              <span>Myanmar Subtitles (MMSub)</span>
-              <span className="font-myanmar text-xs font-medium text-emerald-300">
-                မြန်မာ
-              </span>
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-              Automatically pulls Burmese captions or translates English tracks into clean,
-              deduplicated UTF-8 <code className="font-mono text-emerald-300">.my.srt</code>{' '}
-              files and embeds soft subtitles into MP4.
-            </p>
-          </div>
-          <div className="studio-surface rounded-2xl p-5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
-              <PlayCircle className="h-5 w-5" />
-            </div>
-            <h2 className="mt-4 text-sm font-bold text-white">
-              Live 5-Stage Visual Pipeline
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-              Track every video in real time through Inspect, Download, FFmpeg Merge,
-              Myanmar Subtitle Generation, and Final Verification over live SSE telemetry.
-            </p>
-          </div>
+          )}
         </section>
       )}
 
@@ -458,10 +521,10 @@ export function ExploreTab({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 rounded-md border border-[#ff3b5c]/30 bg-[#ff3b5c]/15 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[#fb7185]">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-[#ff3b5c]/35 bg-[#ff3b5c]/15 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[#fb7185]">
                       {sourceLabel}
                     </span>
-                    <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                    <span className="rounded-md border border-white/[0.09] bg-white/[0.05] px-2 py-0.5 font-mono text-[11px] text-slate-300">
                       {inspectData.total_count}{' '}
                       {inspectData.total_count === 1 ? 'post' : 'posts'}
                     </span>
@@ -471,34 +534,35 @@ export function ExploreTab({
                         {downloadedCount} downloaded
                       </span>
                     )}
-                    <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-white">
+                    <span className="rounded-md border border-white/[0.1] bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-white">
                       {selectedItems.length} selected
                     </span>
                   </div>
-                  <h2 className="mt-2 truncate text-lg font-bold text-white font-myanmar-safe">
+                  <h2 className="mt-2 truncate font-myanmar-safe text-lg font-bold text-white">
                     {inspectData.title}
                   </h2>
                   {inspectData.channel && inspectData.channel !== inspectData.title && (
-                    <p className="text-xs text-slate-400 font-myanmar-safe">
+                    <p className="font-myanmar-safe text-xs text-slate-400">
                       {inspectData.channel}
                     </p>
                   )}
                 </div>
 
-                {/* Quick Top CTA */}
+                {/* Quick Top CTAs */}
                 <div className="flex flex-wrap items-center gap-2">
-                  {selectedItems.length > 0 &&
-                  selectedItems.length < inspectData.items.length ? (
+                  {selectedItems.length > 0 && (
                     <button
                       type="button"
                       onClick={handleStartSelected}
                       disabled={startingJob}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#ff3b5c] px-3.5 py-2 text-xs font-bold text-white shadow-glowCrimson transition hover:brightness-110 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#ff3b5c] to-[#e11d48] px-3.5 py-2 text-xs font-bold text-white shadow-glowCrimson transition hover:brightness-110 disabled:opacity-50"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Download Selected ({selectedItems.length})
+                      {demoMode
+                        ? `Run Demo (${selectedItems.length})`
+                        : `Download Selected (${selectedItems.length})`}
                     </button>
-                  ) : null}
+                  )}
                   {inspectData.items.length > 1 && (
                     <button
                       type="button"
@@ -507,14 +571,14 @@ export function ExploreTab({
                       className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Download Whole {sourceLabel}
+                      {wholeSourceCta}
                     </button>
                   )}
                 </div>
               </div>
 
               {/* Filter & Selection Toolbar */}
-              <div className="mt-4 flex flex-col gap-3 border-t border-white/[0.07] pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="mt-4 flex flex-col gap-3 border-t border-white/[0.08] pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                 {/* Search inside posts */}
                 <div className="relative flex-1 sm:min-w-[200px] sm:max-w-xs">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
@@ -524,7 +588,7 @@ export function ExploreTab({
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Filter posts by title..."
                     aria-label="Filter video posts"
-                    className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#090b10]/85 pl-8 pr-7 text-xs text-slate-100 placeholder-slate-500 focus:border-[#ff3b5c]/50"
+                    className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#060912]/85 pl-8 pr-7 text-xs text-slate-100 placeholder-slate-500 focus:border-[#ff3b5c]/55"
                   />
                   {searchQuery && (
                     <button
@@ -538,9 +602,9 @@ export function ExploreTab({
                   )}
                 </div>
 
-                {/* Status Filter Pills */}
+                {/* Status Filter Pills + Bulk Actions + View Toggle */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center rounded-lg border border-white/[0.08] bg-[#090b10]/80 p-0.5 text-[11px]">
+                  <div className="flex items-center rounded-lg border border-white/[0.09] bg-[#060912]/85 p-0.5 text-[11px]">
                     {(
                       [
                         { id: 'all', label: 'All' },
@@ -554,7 +618,7 @@ export function ExploreTab({
                         onClick={() => setStatusFilter(f.id)}
                         className={`rounded-md px-2.5 py-1 font-semibold transition ${
                           statusFilter === f.id
-                            ? 'bg-white/[0.12] text-white'
+                            ? 'bg-white/[0.13] text-white'
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
@@ -563,11 +627,10 @@ export function ExploreTab({
                     ))}
                   </div>
 
-                  {/* Select All Public / Deselect All */}
                   <button
                     type="button"
                     onClick={handleSelectAllPublic}
-                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-white/[0.18] hover:bg-white/[0.07]"
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-white/[0.2] hover:bg-white/[0.08]"
                   >
                     <CheckCheck className="h-3.5 w-3.5 text-emerald-400" />
                     Select All Public
@@ -576,21 +639,20 @@ export function ExploreTab({
                     type="button"
                     onClick={onClearSelection}
                     disabled={selectedIds.size === 0}
-                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:border-white/[0.18] hover:bg-white/[0.07] disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:border-white/[0.2] hover:bg-white/[0.08] disabled:opacity-40"
                   >
                     <XCircle className="h-3.5 w-3.5 text-slate-400" />
                     Deselect All
                   </button>
 
-                  {/* Grid / List Toggle */}
-                  <div className="flex items-center rounded-lg border border-white/[0.08] bg-[#090b10]/80 p-0.5">
+                  <div className="flex items-center rounded-lg border border-white/[0.09] bg-[#060912]/85 p-0.5">
                     <button
                       type="button"
                       onClick={() => setViewMode('grid')}
                       aria-label="Grid view"
                       className={`rounded-md p-1.5 transition ${
                         viewMode === 'grid'
-                          ? 'bg-white/[0.12] text-white'
+                          ? 'bg-white/[0.14] text-white'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -602,7 +664,7 @@ export function ExploreTab({
                       aria-label="List view"
                       className={`rounded-md p-1.5 transition ${
                         viewMode === 'list'
-                          ? 'bg-white/[0.12] text-white'
+                          ? 'bg-white/[0.14] text-white'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -613,7 +675,7 @@ export function ExploreTab({
               </div>
             </div>
 
-            {/* Video Posts Grid or List */}
+            {/* Video Posts Spatial 3D Grid or List */}
             {filteredItems.length === 0 ? (
               <div className="studio-surface rounded-2xl p-10 text-center">
                 <Film className="mx-auto h-8 w-8 text-slate-600" />
@@ -625,110 +687,140 @@ export function ExploreTab({
                 </p>
               </div>
             ) : viewMode === 'grid' ? (
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                {filteredItems.map((item) => {
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredItems.map((item, idx) => {
                   const isSelected = selectedIds.has(item.id);
                   const isMembers = item.availability === 'members_only';
                   const thumbBroken = brokenThumbs[item.id] || !item.thumbnail;
+                  const staggerDelay = prefersReducedMotion
+                    ? 0
+                    : Math.min(idx, 10) * 0.065;
 
                   return (
-                    <div
+                    <motion.div
                       key={item.id}
-                      role="checkbox"
-                      aria-checked={isSelected}
-                      tabIndex={0}
-                      onClick={() => onToggleSelect(item.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === ' ' || e.key === 'Enter') {
-                          e.preventDefault();
-                          onToggleSelect(item.id);
-                        }
+                      initial={
+                        prefersReducedMotion
+                          ? { opacity: 1 }
+                          : { opacity: 0, y: 18, scale: 0.98 }
+                      }
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      transition={{
+                        duration: 0.34,
+                        delay: staggerDelay,
+                        ease: [0.22, 1, 0.36, 1],
                       }}
-                      className={`group relative cursor-pointer overflow-hidden rounded-2xl border p-2.5 transition duration-200 ${
-                        isSelected
-                          ? 'border-[#ff3b5c]/75 bg-[#ff3b5c]/[0.06] shadow-[0_0_0_1px_rgba(255,59,92,0.35)]'
-                          : 'border-white/[0.08] bg-[#111520]/85 hover:border-white/[0.18] hover:bg-[#161b29]/90'
-                      }`}
                     >
-                      {/* 16:9 Thumbnail */}
-                      <div className="relative aspect-video overflow-hidden rounded-xl bg-[#090b10]">
-                        {!thumbBroken ? (
-                          <img
-                            src={item.thumbnail}
-                            alt={item.title}
-                            loading="lazy"
-                            onError={() =>
-                              setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }))
-                            }
-                            className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#161b29] to-[#090b10] text-slate-600">
-                            <Film className="h-8 w-8" />
-                          </div>
-                        )}
-                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25" />
-
-                        {/* Selection Checkbox */}
+                      <TiltCard maxTiltDeg={3.6} className="h-full rounded-2xl">
                         <div
-                          className={`absolute left-2.5 top-2.5 flex h-6 w-6 items-center justify-center rounded-lg border transition ${
+                          role="checkbox"
+                          aria-checked={isSelected}
+                          tabIndex={0}
+                          onClick={() => onToggleSelect(item.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === ' ' || e.key === 'Enter') {
+                              e.preventDefault();
+                              onToggleSelect(item.id);
+                            }
+                          }}
+                          className={`group relative flex h-full cursor-pointer flex-col overflow-hidden rounded-2xl border p-2.5 backdrop-blur-md transition duration-200 ${
                             isSelected
-                              ? 'border-[#ff3b5c] bg-[#ff3b5c] text-white shadow-glowCrimson'
-                              : 'border-white/30 bg-black/55 text-transparent backdrop-blur-md group-hover:border-white/60'
+                              ? 'border-[#ff3b5c]/75 bg-gradient-to-b from-[#ff3b5c]/[0.12] to-[#0c101d]/90 shadow-[0_18px_40px_-18px_rgba(255,59,92,0.55),inset_0_1px_0_rgba(255,255,255,0.14)]'
+                              : 'border-white/[0.09] border-t-white/[0.14] bg-gradient-to-b from-[#151c31]/75 to-[#0b0f1b]/88 shadow-[0_18px_38px_-20px_rgba(0,0,0,0.82)] hover:border-white/[0.2]'
                           }`}
                         >
-                          <Check className="h-3.5 w-3.5 stroke-[3]" />
-                        </div>
+                          {/* 16:9 Thumbnail */}
+                          <div className="relative aspect-video overflow-hidden rounded-xl bg-[#05070e]">
+                            {!thumbBroken ? (
+                              <img
+                                src={item.thumbnail}
+                                alt={item.title}
+                                loading="lazy"
+                                onError={() =>
+                                  setBrokenThumbs((prev) => ({
+                                    ...prev,
+                                    [item.id]: true,
+                                  }))
+                                }
+                                className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#151c31] to-[#05070e] text-slate-600">
+                                <Film className="h-8 w-8" />
+                              </div>
+                            )}
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
 
-                        {/* Status Badges top-right */}
-                        <div className="absolute right-2 top-2 flex flex-col items-end gap-1">
-                          {item.already_downloaded && (
-                            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-950/85 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 backdrop-blur-md">
-                              <CheckCircle2 className="h-3 w-3" />
-                              Downloaded
+                            {/* Selection Checkbox */}
+                            <div
+                              className={`absolute left-2.5 top-2.5 flex h-6 w-6 items-center justify-center rounded-lg border transition ${
+                                isSelected
+                                  ? 'border-[#ff3b5c] bg-[#ff3b5c] text-white shadow-glowCrimson'
+                                  : 'border-white/30 bg-black/55 text-transparent backdrop-blur-md group-hover:border-white/65'
+                              }`}
+                            >
+                              <Check className="h-3.5 w-3.5 stroke-[3]" />
+                            </div>
+
+                            {/* Status Badges top-right */}
+                            <div className="absolute right-2 top-2 flex flex-col items-end gap-1">
+                              {item.already_downloaded && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/45 bg-emerald-950/85 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 backdrop-blur-md">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Downloaded
+                                </span>
+                              )}
+                              {isMembers && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/45 bg-amber-950/85 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 backdrop-blur-md">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  Members Only
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Duration Badge */}
+                            <span className="absolute bottom-2 right-2 rounded-md border border-white/10 bg-black/75 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-100 backdrop-blur-sm">
+                              {formatDuration(item.duration, item.duration_string)}
                             </span>
-                          )}
-                          {isMembers && (
-                            <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-950/85 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 backdrop-blur-md">
-                              <Lock className="h-2.5 w-2.5" />
-                              Members Only
-                            </span>
-                          )}
-                        </div>
+                          </div>
 
-                        {/* Duration badge */}
-                        <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-100 backdrop-blur-sm">
-                          {formatDuration(item.duration, item.duration_string)}
-                        </span>
-                      </div>
-
-                      {/* Metadata */}
-                      <div className="mt-2.5 px-0.5">
-                        <h3 className="line-clamp-2 min-h-[2.6rem] text-[13px] font-semibold text-slate-100 font-myanmar-safe group-hover:text-white">
-                          {item.title}
-                        </h3>
-                        <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-                          <span>{formatUploadDate(item.upload_date)}</span>
-                          <span className="font-mono text-[10px] text-slate-500">
-                            {item.id}
-                          </span>
+                          {/* Metadata */}
+                          <div className="mt-2.5 flex flex-1 flex-col justify-between px-0.5">
+                            <h3 className="line-clamp-2 min-h-[2.7rem] font-myanmar-safe text-[13px] font-semibold text-slate-100 group-hover:text-white">
+                              {item.title}
+                            </h3>
+                            <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+                              <span>{formatUploadDate(item.upload_date)}</span>
+                              <span className="font-mono text-[10px] text-slate-500">
+                                {item.id}
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
+                      </TiltCard>
+                    </motion.div>
                   );
                 })}
               </div>
             ) : (
-              /* List View */
-              <div className="space-y-2">
-                {filteredItems.map((item) => {
+              /* List View with Stagger */
+              <div className="space-y-2.5">
+                {filteredItems.map((item, idx) => {
                   const isSelected = selectedIds.has(item.id);
                   const isMembers = item.availability === 'members_only';
                   const thumbBroken = brokenThumbs[item.id] || !item.thumbnail;
 
                   return (
-                    <div
+                    <motion.div
                       key={item.id}
+                      initial={
+                        prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 10 }
+                      }
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{
+                        duration: 0.25,
+                        delay: prefersReducedMotion ? 0 : Math.min(idx, 10) * 0.05,
+                      }}
                       role="checkbox"
                       aria-checked={isSelected}
                       tabIndex={0}
@@ -739,30 +831,33 @@ export function ExploreTab({
                           onToggleSelect(item.id);
                         }
                       }}
-                      className={`group flex cursor-pointer items-center gap-3 rounded-xl border p-2.5 transition ${
+                      className={`group flex cursor-pointer items-center gap-3 rounded-xl border p-2.5 backdrop-blur-md transition ${
                         isSelected
-                          ? 'border-[#ff3b5c]/70 bg-[#ff3b5c]/[0.06]'
-                          : 'border-white/[0.08] bg-[#111520]/85 hover:border-white/[0.16] hover:bg-[#161b29]/90'
+                          ? 'border-[#ff3b5c]/70 bg-[#ff3b5c]/[0.08]'
+                          : 'border-white/[0.08] bg-[#0e1322]/80 hover:border-white/[0.18] hover:bg-[#141b30]/85'
                       }`}
                     >
                       <div
                         className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
                           isSelected
                             ? 'border-[#ff3b5c] bg-[#ff3b5c] text-white'
-                            : 'border-white/25 bg-[#090b10] text-transparent group-hover:border-white/50'
+                            : 'border-white/25 bg-[#060912] text-transparent group-hover:border-white/55'
                         }`}
                       >
                         <Check className="h-3.5 w-3.5 stroke-[3]" />
                       </div>
 
-                      <div className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-lg bg-[#090b10] sm:w-36">
+                      <div className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-lg bg-[#05070e] sm:w-36">
                         {!thumbBroken ? (
                           <img
                             src={item.thumbnail}
                             alt={item.title}
                             loading="lazy"
                             onError={() =>
-                              setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }))
+                              setBrokenThumbs((prev) => ({
+                                ...prev,
+                                [item.id]: true,
+                              }))
                             }
                             className="h-full w-full object-cover"
                           />
@@ -777,7 +872,7 @@ export function ExploreTab({
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <h3 className="line-clamp-2 text-sm font-semibold text-slate-100 font-myanmar-safe">
+                        <h3 className="line-clamp-2 font-myanmar-safe text-sm font-semibold text-slate-100">
                           {item.title}
                         </h3>
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
@@ -799,16 +894,16 @@ export function ExploreTab({
                           )}
                         </div>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })}
               </div>
             )}
           </div>
 
-          {/* Right: Sticky Download & Myanmar Subtitle Sidebar */}
+          {/* Right: Sticky Spatial Workflow & Subtitle Studio Sidebar */}
           <aside className="xl:sticky xl:top-24 xl:col-span-4">
-            <div className="studio-card space-y-5 rounded-2xl p-5 shadow-studio">
+            <div className="studio-card space-y-5 rounded-2xl p-5">
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
                 <div>
                   <h2 className="text-base font-bold text-white">
@@ -818,13 +913,13 @@ export function ExploreTab({
                     Configure quality, Myanmar subs &amp; destination
                   </p>
                 </div>
-                <span className="rounded-lg border border-[#ff3b5c]/30 bg-[#ff3b5c]/15 px-2.5 py-1 font-mono text-xs font-bold text-[#fb7185]">
+                <span className="rounded-lg border border-[#ff3b5c]/35 bg-[#ff3b5c]/15 px-2.5 py-1 font-mono text-xs font-bold text-[#fb7185]">
                   {selectedItems.length} picked
                 </span>
               </div>
 
               {/* Featured Myanmar Subtitles Section */}
-              <div className="space-y-3 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.04] p-3.5">
+              <div className="space-y-3 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-3.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Subtitles className="h-4 w-4 text-emerald-400" />
@@ -832,7 +927,7 @@ export function ExploreTab({
                       Subtitle Language
                     </span>
                   </div>
-                  <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 font-myanmar">
+                  <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-myanmar text-[10px] font-semibold text-emerald-200">
                     မြန်မာစာတန်းထိုး
                   </span>
                 </div>
@@ -847,19 +942,19 @@ export function ExploreTab({
                         onClick={() => onSettingsChange({ subtitleLang: opt.value })}
                         className={`rounded-xl border p-2.5 text-left transition ${
                           active
-                            ? 'border-emerald-400/70 bg-emerald-500/15 text-white shadow-glowEmerald'
-                            : 'border-white/[0.08] bg-[#0d1018]/90 text-slate-300 hover:border-white/[0.16]'
+                            ? 'border-emerald-400/75 bg-emerald-500/15 text-white shadow-glowEmerald'
+                            : 'border-white/[0.08] bg-[#070a14]/90 text-slate-300 hover:border-white/[0.18]'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-bold">{opt.label}</span>
-                        </div>
+                        <div className="text-xs font-bold">{opt.label}</div>
                         {opt.myanmarLabel ? (
-                          <div className="mt-0.5 text-[11px] font-medium text-emerald-300 font-myanmar">
+                          <div className="mt-0.5 font-myanmar text-[11px] font-medium text-emerald-300">
                             {opt.myanmarLabel}
                           </div>
                         ) : (
-                          <div className="mt-0.5 text-[11px] text-slate-400">{opt.desc}</div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            {opt.desc}
+                          </div>
                         )}
                       </button>
                     );
@@ -882,8 +977,8 @@ export function ExploreTab({
                         }
                         className={`w-full rounded-xl border p-2.5 text-left transition ${
                           settings.subtitleMode === 'auto_with_translate_fallback'
-                            ? 'border-emerald-400/60 bg-emerald-500/10 text-white'
-                            : 'border-white/[0.08] bg-[#0d1018]/80 text-slate-300 hover:border-white/[0.15]'
+                            ? 'border-emerald-400/65 bg-emerald-500/12 text-white'
+                            : 'border-white/[0.08] bg-[#070a14]/80 text-slate-300 hover:border-white/[0.16]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -891,12 +986,13 @@ export function ExploreTab({
                             YouTube + Auto-Translate Fallback
                           </span>
                           <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                            Recommended
+                            Default
                           </span>
                         </div>
                         <p className="mt-1 text-[11px] leading-snug text-slate-400">
-                          Pulls native YouTube <code className="font-mono text-emerald-300">my</code>{' '}
-                          captions or auto-translates English captions into UTF-8{' '}
+                          Pulls native YouTube{' '}
+                          <code className="font-mono text-emerald-300">my</code> captions
+                          or auto-translates English captions into UTF-8{' '}
                           <code className="font-mono text-emerald-300">.my.srt</code>.
                         </p>
                       </button>
@@ -908,8 +1004,8 @@ export function ExploreTab({
                         }
                         className={`w-full rounded-xl border p-2.5 text-left transition ${
                           settings.subtitleMode === 'youtube_only'
-                            ? 'border-amber-400/60 bg-amber-500/10 text-white'
-                            : 'border-white/[0.08] bg-[#0d1018]/80 text-slate-300 hover:border-white/[0.15]'
+                            ? 'border-amber-400/65 bg-amber-500/12 text-white'
+                            : 'border-white/[0.08] bg-[#070a14]/80 text-slate-300 hover:border-white/[0.16]'
                         }`}
                       >
                         <span className="text-xs font-semibold">
@@ -975,16 +1071,16 @@ export function ExploreTab({
                         onClick={() => onSettingsChange({ quality: q.value })}
                         className={`rounded-xl border p-2.5 text-left transition ${
                           active
-                            ? 'border-[#ff3b5c]/70 bg-[#ff3b5c]/15 text-white'
-                            : 'border-white/[0.08] bg-[#0d1018]/90 text-slate-300 hover:border-white/[0.16]'
+                            ? 'border-[#ff3b5c]/75 bg-[#ff3b5c]/15 text-white shadow-glowCrimson'
+                            : 'border-white/[0.08] bg-[#070a14]/90 text-slate-300 hover:border-white/[0.18]'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-bold">{q.label}</span>
-                        </div>
+                        <div className="text-xs font-bold">{q.label}</div>
                         <div className="mt-0.5 text-[10px] text-slate-400">
                           {q.badge ? (
-                            <span className="font-semibold text-[#fb7185]">{q.badge}</span>
+                            <span className="font-semibold text-[#fb7185]">
+                              {q.badge}
+                            </span>
                           ) : (
                             q.sublabel
                           )}
@@ -995,14 +1091,14 @@ export function ExploreTab({
                 </div>
               </div>
 
-              {/* Archive Toggle & Output Folder */}
+              {/* Resume Archive Toggle & Output Folder */}
               <div className="space-y-3 border-t border-white/[0.08] pt-4">
                 <label className="flex cursor-pointer items-center justify-between gap-3">
                   <div className="flex items-start gap-2">
                     <HardDrive className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                     <div>
                       <span className="block text-xs font-semibold text-slate-100">
-                        Use resume archive
+                        Resume Archive
                       </span>
                       <span className="block text-[11px] text-slate-400">
                         Skip videos already recorded in archive.txt
@@ -1042,7 +1138,7 @@ export function ExploreTab({
                     value={settings.outputDir}
                     onChange={(e) => onSettingsChange({ outputDir: e.target.value })}
                     placeholder="C:\Users\Admin\Videos\TubeVault"
-                    className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#090b10]/90 px-3 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-[#ff3b5c]/60"
+                    className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#060912]/90 px-3 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-[#ff3b5c]/60"
                   />
                 </div>
               </div>
@@ -1074,7 +1170,8 @@ export function ExploreTab({
                     <>
                       <Download className="h-4 w-4" />
                       <span>
-                        Start Workflow — {selectedItems.length}{' '}
+                        {demoMode ? 'Run Demo Workflow' : 'Start Workflow'} —{' '}
+                        {selectedItems.length}{' '}
                         {selectedItems.length === 1 ? 'Video' : 'Videos'}
                       </span>
                     </>
@@ -1086,7 +1183,7 @@ export function ExploreTab({
                     type="button"
                     onClick={handleStartWholeSource}
                     disabled={startingJob}
-                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-white/[0.12] bg-white/[0.04] px-4 text-xs font-semibold text-slate-200 transition hover:border-emerald-400/40 hover:bg-emerald-500/10 hover:text-emerald-200 disabled:opacity-45"
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-white/[0.12] bg-white/[0.04] px-4 text-xs font-semibold text-slate-200 transition hover:border-emerald-400/45 hover:bg-emerald-500/12 hover:text-emerald-200 disabled:opacity-45"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
                     <span>

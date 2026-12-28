@@ -33,16 +33,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
-          pip install pytest
 
       - name: Run backend test suite
         working-directory: backend
         env:
           PYTHONPATH: .:${{ github.workspace }}
-        run: pytest -v
+        run: python -m pytest -v
 
   frontend:
-    name: Frontend (Node 20 + tsc + Vite build)
+    name: Frontend (Node 20 + tsc + Default & Pages Builds)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -64,8 +63,18 @@ jobs:
       - name: Type-check TypeScript
         run: npx tsc --noEmit
 
-      - name: Build production bundle
+      - name: Build default production bundle (local / Docker)
         run: npm run build
 
-      - name: Verify build artifact
+      - name: Verify default build artifact
         run: test -f dist/index.html
+
+      - name: Build GitHub Pages bundle (VITE_BASE_PATH=/tubevault-mmsub/)
+        env:
+          VITE_BASE_PATH: /tubevault-mmsub/
+        run: npm run build
+
+      - name: Verify GitHub Pages asset base path
+        run: |
+          test -f dist/index.html
+          grep -q "/tubevault-mmsub/assets/" dist/index.html

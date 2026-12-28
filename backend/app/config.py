@@ -13,6 +13,10 @@ from typing import Optional
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
 
+APP_VERSION = "1.1.0"
+REPO_URL = "https://github.com/chanmyae-cpu/tubevault-mmsub"
+PAGES_URL = "https://chanmyae-cpu.github.io/tubevault-mmsub/"
+
 
 def get_default_output_dir() -> Path:
     """Return the default TubeVault downloads directory."""

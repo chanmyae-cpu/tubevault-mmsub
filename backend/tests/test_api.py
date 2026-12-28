@@ -30,6 +30,9 @@ def test_health_endpoint(client: TestClient) -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "ok"
+    assert data["version"] == "1.1.0"
+    assert data["repo_url"] == "https://github.com/chanmyae-cpu/tubevault-mmsub"
+    assert data["pages_url"] == "https://chanmyae-cpu.github.io/tubevault-mmsub/"
     assert isinstance(data["yt_dlp"], str) and len(data["yt_dlp"]) > 0
     assert data["ffmpeg"] is None or isinstance(data["ffmpeg"], str)
     assert "TubeVault" in data["default_output_dir"]
@@ -536,4 +539,50 @@ def test_cors_headers_for_vite_dev(client: TestClient) -> None:
     resp = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def test_cors_headers_for_github_pages(client: TestClient) -> None:
+    origin = "https://chanmyae-cpu.github.io"
+    resp = client.get("/api/health", headers={"Origin": origin})
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == origin
+    assert resp.headers.get("access-control-allow-credentials") == "true"
+
+    # Wildcard GitHub Pages subdomain regex also allowed
+    other_pages = "https://demo-user.github.io"
+    preflight = client.options(
+        "/api/inspect",
+        headers={
+            "Origin": other_pages,
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == other_pages
+
+    # Unrelated external origin is not granted CORS access
+    denied = client.get("/api/health", headers={"Origin": "https://untrusted.example.com"})
+    assert denied.status_code == 200
+    assert denied.headers.get("access-control-allow-origin") is None
+
+
+def test_openapi_metadata_and_tags(client: TestClient) -> None:
+    resp = client.get("/openapi.json")
+    assert resp.status_code == 200
+    spec = resp.json()
+
+    assert spec["info"]["title"] == "TubeVault MMSub API"
+    assert spec["info"]["version"] == "1.1.0"
+    assert spec["info"].get("summary")
+    assert spec["info"].get("description")
+
+    tag_names = [t["name"] for t in spec.get("tags", [])]
+    assert tag_names == ["System", "Inspect", "Workflow Jobs", "Library"]
+
+    paths = spec["paths"]
+    assert paths["/api/health"]["get"]["tags"] == ["System"]
+    assert paths["/api/inspect"]["post"]["tags"] == ["Inspect"]
+    assert paths["/api/jobs"]["post"]["tags"] == ["Workflow Jobs"]
+    assert paths["/api/downloads"]["get"]["tags"] == ["Library"]
+
 

@@ -12,7 +12,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from .config import (
+    APP_VERSION,
     FRONTEND_DIST_DIR,
+    PAGES_URL,
+    REPO_URL,
     detect_ffmpeg,
     get_default_output_dir,
     get_yt_dlp_version,
@@ -33,10 +36,35 @@ from .models import (
 
 DOWNLOAD_MEDIA_EXTENSIONS = {".mp4", ".m4a", ".mp3", ".mkv"}
 
+OPENAPI_TAGS = [
+    {
+        "name": "System",
+        "description": "Service health, runtime binary detection, and repository metadata.",
+    },
+    {
+        "name": "Inspect",
+        "description": "YouTube channel, playlist, and single video metadata inspection.",
+    },
+    {
+        "name": "Workflow Jobs",
+        "description": "Background download, Myanmar subtitle translation, FFmpeg muxing, and SSE progress streaming.",
+    },
+    {
+        "name": "Library",
+        "description": "Browse downloaded media with paired subtitles and securely stream local files.",
+    },
+]
+
 app = FastAPI(
     title="TubeVault MMSub API",
-    version="1.0.0",
-    description="YouTube channel/playlist/video downloader with Myanmar (MMSub) subtitle pipeline.",
+    version=APP_VERSION,
+    summary="YouTube channel, playlist, and video downloader with Myanmar (MMSub) subtitle automation.",
+    description=(
+        "Local-first FastAPI backend for inspecting YouTube channels, playlists, and videos, "
+        "orchestrating 5-stage yt-dlp + FFmpeg download jobs, auto-translating English captions "
+        "to Myanmar (.my.srt), soft-muxing subtitles into MP4, and streaming real-time SSE updates."
+    ),
+    openapi_tags=OPENAPI_TAGS,
 )
 
 app.add_middleware(
@@ -46,25 +74,32 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://localhost:8000",
         "http://127.0.0.1:8000",
+        "https://chanmyae-cpu.github.io",
     ],
+    allow_origin_regex=r"^https://[a-zA-Z0-9-]+\.github\.io$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-@app.get("/api/health", response_model=HealthResponse)
+@app.get("/api/health", response_model=HealthResponse, tags=["System"], summary="Check backend health")
 def api_health() -> HealthResponse:
+    """Return service status, version, repo links, detected yt-dlp/ffmpeg paths, and default output folder."""
     return HealthResponse(
         status="ok",
+        version=APP_VERSION,
+        repo_url=REPO_URL,
+        pages_url=PAGES_URL,
         yt_dlp=get_yt_dlp_version(),
         ffmpeg=detect_ffmpeg(),
         default_output_dir=str(get_default_output_dir()),
     )
 
 
-@app.post("/api/inspect", response_model=InspectResponse)
+@app.post("/api/inspect", response_model=InspectResponse, tags=["Inspect"], summary="Inspect a YouTube URL")
 async def api_inspect(payload: InspectRequest) -> InspectResponse:
+    """Inspect a YouTube channel, @Handle, playlist, or video URL without downloading media."""
     try:
         return await asyncio.to_thread(
             inspect_url,
@@ -76,34 +111,39 @@ async def api_inspect(payload: InspectRequest) -> InspectResponse:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
-@app.post("/api/jobs", response_model=JobState, status_code=201)
+@app.post("/api/jobs", response_model=JobState, status_code=201, tags=["Workflow Jobs"], summary="Create a download job")
 def api_create_job(payload: CreateJobRequest) -> JobState:
+    """Queue and start a background download and Myanmar subtitle pipeline job."""
     return job_manager.create_job(payload)
 
 
-@app.get("/api/jobs", response_model=list[JobState])
+@app.get("/api/jobs", response_model=list[JobState], tags=["Workflow Jobs"], summary="List all jobs")
 def api_list_jobs() -> list[JobState]:
+    """Return all tracked jobs ordered newest first."""
     return job_manager.list_jobs()
 
 
-@app.get("/api/jobs/{job_id}", response_model=JobState)
+@app.get("/api/jobs/{job_id}", response_model=JobState, tags=["Workflow Jobs"], summary="Get job state")
 def api_get_job(job_id: str) -> JobState:
+    """Return current progress, per-item stages, and logs for a single job."""
     job = job_manager.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
     return job
 
 
-@app.post("/api/jobs/{job_id}/cancel", response_model=JobState)
+@app.post("/api/jobs/{job_id}/cancel", response_model=JobState, tags=["Workflow Jobs"], summary="Cancel a job")
 def api_cancel_job(job_id: str) -> JobState:
+    """Cancel an active job and terminate any running yt-dlp or ffmpeg subprocesses."""
     job = job_manager.cancel_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
     return job
 
 
-@app.get("/api/jobs/{job_id}/events")
+@app.get("/api/jobs/{job_id}/events", tags=["Workflow Jobs"], summary="Stream live job events (SSE)")
 async def api_job_events(job_id: str, request: Request) -> StreamingResponse:
+    """Stream real-time Server-Sent Events (SSE) updates for a job until it reaches a terminal state."""
     loop = asyncio.get_running_loop()
     initial_state, queue = job_manager.subscribe(job_id, loop)
     if initial_state is None or queue is None:
@@ -172,8 +212,9 @@ def _find_paired_subtitles(media_file: Path) -> list[SubtitleFileInfo]:
     return subtitles
 
 
-@app.get("/api/downloads", response_model=DownloadsResponse)
+@app.get("/api/downloads", response_model=DownloadsResponse, tags=["Library"], summary="List downloaded media")
 def api_downloads(output_dir: Optional[str] = Query(default=None)) -> DownloadsResponse:
+    """List downloaded video/audio files and their paired .srt subtitles in the target output directory."""
     target_dir = Path(output_dir).expanduser().resolve() if output_dir else get_default_output_dir().resolve()
     if not target_dir.is_dir():
         return DownloadsResponse(output_dir=str(target_dir), total_size_bytes=0, files=[])
@@ -213,8 +254,9 @@ def api_downloads(output_dir: Optional[str] = Query(default=None)) -> DownloadsR
     )
 
 
-@app.get("/api/files/download")
+@app.get("/api/files/download", tags=["Library"], summary="Download a local media or subtitle file")
 def api_file_download(path: str = Query(..., min_length=1)) -> FileResponse:
+    """Safely serve a file located inside an allowed TubeVault output directory."""
     if not is_path_allowed(path):
         raise HTTPException(
             status_code=403,

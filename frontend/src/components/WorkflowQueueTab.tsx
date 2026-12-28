@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   Activity,
   AlertTriangle,
@@ -14,6 +15,7 @@ import {
   Minus,
   Radio,
   RefreshCw,
+  Sparkles,
   StopCircle,
   Subtitles,
   Terminal,
@@ -28,6 +30,7 @@ import type {
   StageStatus,
 } from '../types/api';
 import { cancelJob, fetchJob, getJobEventsUrl } from '../lib/api';
+import { isDemoJobId } from '../lib/demoData';
 import {
   PIPELINE_STAGES,
   formatDateTime,
@@ -40,9 +43,12 @@ interface WorkflowQueueTabProps {
   selectedJobId: string | null;
   onSelectJob: (jobId: string) => void;
   onJobUpdated: (job: JobState) => void;
+  onCancelDemoJob: (jobId: string) => void;
   onRefreshJobs: () => void;
   onOpenLibrary: (outputDir: string) => void;
   onGoExplore: () => void;
+  isOffline: boolean;
+  onTryDemo: () => void;
 }
 
 type ItemFilter = 'all' | 'active' | 'completed' | 'issues';
@@ -50,11 +56,11 @@ type ItemFilter = 'all' | 'active' | 'completed' | 'issues';
 function statusBadgeStyle(status: JobStatus): string {
   switch (status) {
     case 'running':
-      return 'border-[#ff3b5c]/40 bg-[#ff3b5c]/15 text-[#fb7185]';
+      return 'border-[#ff3b5c]/45 bg-[#ff3b5c]/15 text-[#fb7185]';
     case 'queued':
       return 'border-amber-400/40 bg-amber-500/15 text-amber-300';
     case 'completed':
-      return 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300';
+      return 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300';
     case 'completed_with_errors':
       return 'border-amber-400/40 bg-amber-500/15 text-amber-200';
     case 'cancelled':
@@ -86,22 +92,22 @@ function itemBadge(status: ItemStatus): { label: string; className: string } {
     case 'running':
       return {
         label: 'Active',
-        className: 'border-[#ff3b5c]/40 bg-[#ff3b5c]/15 text-[#fb7185]',
+        className: 'border-[#ff3b5c]/45 bg-[#ff3b5c]/15 text-[#fb7185]',
       };
     case 'completed':
       return {
         label: 'Completed',
-        className: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300',
+        className: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
       };
     case 'skipped':
       return {
         label: 'Skipped',
-        className: 'border-amber-500/35 bg-amber-500/15 text-amber-300',
+        className: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
       };
     case 'failed':
       return {
         label: 'Error',
-        className: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+        className: 'border-rose-500/45 bg-rose-500/15 text-rose-300',
       };
     case 'cancelled':
       return {
@@ -152,27 +158,29 @@ function StageNode({
   status: StageStatus;
   isLast: boolean;
 }) {
+  const prefersReducedMotion = useReducedMotion();
+
   const circleClass = (() => {
     switch (status) {
       case 'done':
         return 'border-emerald-400 bg-emerald-500 text-slate-950 shadow-glowEmerald';
       case 'running':
-        return 'border-[#ff3b5c] bg-[#ff3b5c]/20 text-[#fb7185] animate-pulseRing';
+        return 'border-[#ff3b5c] bg-[#ff3b5c]/25 text-[#fb7185] shadow-glowCrimson';
       case 'error':
         return 'border-rose-500 bg-rose-500/20 text-rose-300';
       case 'skipped':
-        return 'border-amber-500/45 bg-amber-500/10 text-amber-300';
+        return 'border-amber-500/45 bg-amber-500/12 text-amber-300';
       default:
-        return 'border-white/[0.12] bg-[#0d1018] text-slate-500';
+        return 'border-white/[0.14] bg-[#080c17] text-slate-500';
     }
   })();
 
   const labelClass = (() => {
     switch (status) {
       case 'done':
-        return 'text-emerald-300';
+        return 'text-emerald-300 font-medium';
       case 'running':
-        return 'text-white font-semibold';
+        return 'text-white font-bold';
       case 'error':
         return 'text-rose-300';
       case 'skipped':
@@ -182,19 +190,33 @@ function StageNode({
     }
   })();
 
-  const connectorClass =
+  const connectorFill =
     status === 'done'
-      ? 'bg-emerald-500/70'
+      ? '100%'
       : status === 'running'
-        ? 'bg-gradient-to-r from-[#ff3b5c] to-white/10'
-        : 'bg-white/[0.08]';
+        ? '55%'
+        : '0%';
 
   return (
     <div className="flex flex-1 items-center">
       <div className="flex flex-col items-center gap-1.5 text-center">
-        <div
+        <motion.div
+          animate={
+            prefersReducedMotion
+              ? undefined
+              : status === 'running'
+                ? { scale: [1, 1.08, 1] }
+                : status === 'done'
+                  ? { scale: 1 }
+                  : { scale: 0.96 }
+          }
+          transition={
+            status === 'running'
+              ? { repeat: Infinity, duration: 1.6, ease: 'easeInOut' }
+              : { type: 'spring', stiffness: 360, damping: 24 }
+          }
           title={`${step}. ${label}: ${status}`}
-          className={`flex h-7 w-7 items-center justify-center rounded-full border text-[11px] font-bold transition ${circleClass}`}
+          className={`flex h-8 w-8 items-center justify-center rounded-full border text-[11px] font-bold transition-colors ${circleClass}`}
         >
           {status === 'done' ? (
             <Check className="h-3.5 w-3.5 stroke-[3]" />
@@ -207,14 +229,23 @@ function StageNode({
           ) : (
             <span className="font-mono text-[10px]">{step}</span>
           )}
-        </div>
+        </motion.div>
         <span className={`text-[10px] leading-tight sm:text-[11px] ${labelClass}`}>
           {step}. {label}
         </span>
       </div>
       {!isLast && (
-        <div className="mx-1.5 mb-5 h-[2px] flex-1 rounded-full bg-white/[0.06] overflow-hidden">
-          <div className={`h-full w-full transition-all duration-300 ${connectorClass}`} />
+        <div className="mx-1.5 mb-5 h-[2px] flex-1 overflow-hidden rounded-full bg-white/[0.08]">
+          <motion.div
+            initial={false}
+            animate={{ width: connectorFill }}
+            transition={{ duration: prefersReducedMotion ? 0.01 : 0.35, ease: 'easeOut' }}
+            className={`h-full rounded-full ${
+              status === 'done'
+                ? 'bg-gradient-to-r from-emerald-400 to-teal-300'
+                : 'bg-gradient-to-r from-[#ff3b5c] to-amber-400'
+            }`}
+          />
         </div>
       )}
     </div>
@@ -226,11 +257,15 @@ export function WorkflowQueueTab({
   selectedJobId,
   onSelectJob,
   onJobUpdated,
+  onCancelDemoJob,
   onRefreshJobs,
   onOpenLibrary,
   onGoExplore,
+  isOffline,
+  onTryDemo,
 }: WorkflowQueueTabProps) {
-  const [sseMode, setSseMode] = useState<'idle' | 'sse' | 'polling'>('idle');
+  const prefersReducedMotion = useReducedMotion();
+  const [sseMode, setSseMode] = useState<'idle' | 'sse' | 'polling' | 'demo'>('idle');
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [logsExpanded, setLogsExpanded] = useState(true);
@@ -249,11 +284,17 @@ export function WorkflowQueueTab({
 
   const activeJobId = activeJob?.id ?? null;
   const activeJobTerminal = activeJob ? isTerminalJobStatus(activeJob.status) : true;
+  const activeJobIsDemo = activeJobId ? isDemoJobId(activeJobId) : false;
 
-  // Live EventSource + automatic reconnect & polling fallback
+  // Live EventSource + automatic reconnect & polling fallback (skipped for local demo jobs)
   useEffect(() => {
     if (!activeJobId || activeJobTerminal) {
       setSseMode('idle');
+      return;
+    }
+
+    if (activeJobIsDemo) {
+      setSseMode('demo');
       return;
     }
 
@@ -348,7 +389,7 @@ export function WorkflowQueueTab({
       stopPolling();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     };
-  }, [activeJobId, activeJobTerminal, onJobUpdated]);
+  }, [activeJobId, activeJobTerminal, activeJobIsDemo, onJobUpdated]);
 
   // Auto-scroll activity logs
   useEffect(() => {
@@ -358,6 +399,10 @@ export function WorkflowQueueTab({
 
   const handleCancel = async () => {
     if (!activeJob || cancelling) return;
+    if (isDemoJobId(activeJob.id)) {
+      onCancelDemoJob(activeJob.id);
+      return;
+    }
     setCancelling(true);
     setCancelError(null);
     try {
@@ -392,22 +437,34 @@ export function WorkflowQueueTab({
 
   if (!activeJob) {
     return (
-      <section className="studio-card rounded-2xl p-12 text-center shadow-studio">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-[#0d1018] text-slate-400">
-          <Activity className="h-7 w-7" />
+      <section className="studio-card rounded-2xl p-12 text-center">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.12] bg-[#080c17] text-slate-400 shadow-floating">
+          <Activity className="h-7 w-7 text-[#ff3b5c]" />
         </div>
         <h2 className="mt-4 text-lg font-bold text-white">No workflow jobs yet</h2>
         <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
           Inspect a YouTube channel, playlist, or video in Explore &amp; Select, choose
           your Myanmar subtitle options, and launch a live 5-stage download workflow.
         </p>
-        <button
-          type="button"
-          onClick={onGoExplore}
-          className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#ff3b5c] to-[#e11d48] px-5 py-2.5 text-xs font-bold text-white shadow-glowCrimson transition hover:brightness-110"
-        >
-          Go to Explore &amp; Select
-        </button>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={onGoExplore}
+            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#ff3b5c] to-[#e11d48] px-5 py-2.5 text-xs font-bold text-white shadow-glowCrimson transition hover:brightness-110"
+          >
+            Go to Explore &amp; Select
+          </button>
+          {isOffline && (
+            <button
+              type="button"
+              onClick={onTryDemo}
+              className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-2.5 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/25"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Try Interactive Demo
+            </button>
+          )}
+        </div>
       </section>
     );
   }
@@ -417,7 +474,7 @@ export function WorkflowQueueTab({
 
   return (
     <div className="space-y-5">
-      {/* Job Selector Strip (when multiple jobs exist) */}
+      {/* Job Selector Strip */}
       {jobs.length > 1 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {jobs.map((job) => {
@@ -428,10 +485,10 @@ export function WorkflowQueueTab({
                 key={job.id}
                 type="button"
                 onClick={() => onSelectJob(job.id)}
-                className={`flex shrink-0 items-center gap-2.5 rounded-xl border px-3.5 py-2 text-left transition ${
+                className={`flex shrink-0 items-center gap-2.5 rounded-xl border px-3.5 py-2 text-left backdrop-blur-md transition ${
                   selected
-                    ? 'border-[#ff3b5c]/60 bg-[#ff3b5c]/10 text-white'
-                    : 'border-white/[0.08] bg-[#111520]/80 text-slate-300 hover:border-white/[0.16]'
+                    ? 'border-[#ff3b5c]/65 bg-[#ff3b5c]/15 text-white shadow-glowCrimson'
+                    : 'border-white/[0.08] bg-[#0c101d]/80 text-slate-300 hover:border-white/[0.18]'
                 }`}
               >
                 <span
@@ -445,8 +502,8 @@ export function WorkflowQueueTab({
                           : 'bg-amber-400'
                   }`}
                 />
-                <div className="max-w-[200px]">
-                  <div className="truncate text-xs font-semibold font-myanmar-safe">
+                <div className="max-w-[210px]">
+                  <div className="truncate font-myanmar-safe text-xs font-semibold">
                     {job.source_title}
                   </div>
                   <div className="font-mono text-[10px] text-slate-400">
@@ -461,7 +518,7 @@ export function WorkflowQueueTab({
       )}
 
       {/* Job Summary Header Card */}
-      <section className="studio-card rounded-2xl p-5 shadow-studio">
+      <section className="studio-card rounded-2xl p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -476,24 +533,28 @@ export function WorkflowQueueTab({
               </span>
 
               {isRunning && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 font-mono text-[10px] text-slate-300">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-2.5 py-0.5 font-mono text-[10px] text-slate-200">
                   <Radio
                     className={`h-3 w-3 ${
-                      sseMode === 'sse'
-                        ? 'text-emerald-400 animate-pulse'
+                      sseMode === 'sse' || sseMode === 'demo'
+                        ? 'animate-pulse text-emerald-400'
                         : 'text-amber-400'
                     }`}
                   />
-                  {sseMode === 'sse' ? 'Live SSE Stream' : 'Polling Fallback'}
+                  {sseMode === 'demo'
+                    ? 'Interactive Demo Stream'
+                    : sseMode === 'sse'
+                      ? 'Live SSE Stream'
+                      : 'Polling Fallback'}
                 </span>
               )}
 
               <span className="font-mono text-[11px] text-slate-500">
-                #{activeJob.id.slice(0, 8)}
+                #{activeJob.id.slice(0, 10)}
               </span>
             </div>
 
-            <h2 className="text-lg font-bold text-white font-myanmar-safe sm:text-xl">
+            <h2 className="font-myanmar-safe text-lg font-bold text-white sm:text-xl">
               {activeJob.source_title}
             </h2>
 
@@ -510,7 +571,7 @@ export function WorkflowQueueTab({
                 <a
                   href={activeJob.source_url}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-slate-300 transition hover:text-[#fb7185]"
                 >
                   Source
@@ -521,18 +582,20 @@ export function WorkflowQueueTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onRefreshJobs}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/[0.08]"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
-            </button>
+            {!activeJobIsDemo && (
+              <button
+                type="button"
+                onClick={onRefreshJobs}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.11] bg-white/[0.05] px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/[0.1]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenLibrary(activeJob.output_dir)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/20"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/22"
             >
               <FolderOpen className="h-3.5 w-3.5" />
               Open Library
@@ -540,7 +603,7 @@ export function WorkflowQueueTab({
             {isRunning && (
               <button
                 type="button"
-                onClick={handleCancel}
+                onClick={() => void handleCancel()}
                 disabled={cancelling}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2 text-xs font-bold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
               >
@@ -583,12 +646,14 @@ export function WorkflowQueueTab({
               {overallPercent.toFixed(0)}%
             </span>
           </div>
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
-            <div
-              style={{ width: `${overallPercent}%` }}
-              className={`h-full rounded-full transition-all duration-500 ${
+          <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <motion.div
+              initial={false}
+              animate={{ width: `${overallPercent}%` }}
+              transition={{ duration: prefersReducedMotion ? 0.01 : 0.45, ease: 'easeOut' }}
+              className={`h-full rounded-full ${
                 activeJob.status === 'completed'
-                  ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                  ? 'bg-gradient-to-r from-emerald-500 to-teal-300'
                   : activeJob.status === 'failed' || activeJob.status === 'cancelled'
                     ? 'bg-gradient-to-r from-rose-500 to-amber-500'
                     : 'bg-gradient-to-r from-[#ff3b5c] via-rose-400 to-emerald-400'
@@ -606,7 +671,7 @@ export function WorkflowQueueTab({
             {activeJob.items.length === 1 ? 'Video' : 'Videos'})
           </h3>
           {activeJob.items.length > 3 && (
-            <div className="flex items-center rounded-lg border border-white/[0.08] bg-[#111520] p-0.5 text-[11px]">
+            <div className="flex items-center rounded-lg border border-white/[0.09] bg-[#0a0e1a] p-0.5 text-[11px]">
               {(
                 [
                   { id: 'all', label: 'All' },
@@ -621,7 +686,7 @@ export function WorkflowQueueTab({
                   onClick={() => setItemFilter(f.id)}
                   className={`rounded-md px-2.5 py-1 font-semibold transition ${
                     itemFilter === f.id
-                      ? 'bg-white/[0.12] text-white'
+                      ? 'bg-white/[0.13] text-white'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -639,20 +704,25 @@ export function WorkflowQueueTab({
             const pct = Math.min(100, Math.max(0, item.percent ?? 0));
 
             return (
-              <article
+              <motion.article
                 key={`${item.id}-${idx}`}
+                initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: 0.28,
+                  delay: prefersReducedMotion ? 0 : Math.min(idx, 6) * 0.05,
+                }}
                 className={`studio-surface rounded-2xl p-4 transition ${
                   item.status === 'running'
-                    ? 'border-[#ff3b5c]/45 shadow-[0_0_30px_-14px_rgba(255,59,92,0.5)]'
+                    ? 'border-[#ff3b5c]/50 shadow-[0_18px_42px_-16px_rgba(255,59,92,0.45)]'
                     : item.status === 'completed'
-                      ? 'border-emerald-500/20'
+                      ? 'border-emerald-500/25'
                       : ''
                 }`}
               >
                 {/* Video Header Row */}
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                  {/* Thumbnail */}
-                  <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-[#090b10] sm:w-32 sm:shrink-0">
+                  <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-[#05070e] sm:w-32 sm:shrink-0">
                     {item.thumbnail ? (
                       <img
                         src={item.thumbnail}
@@ -670,7 +740,7 @@ export function WorkflowQueueTab({
                   {/* Title & Telemetry */}
                   <div className="min-w-0 flex-1 space-y-2">
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <h4 className="text-sm font-bold text-white font-myanmar-safe">
+                      <h4 className="font-myanmar-safe text-sm font-bold text-white">
                         {item.title}
                       </h4>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -706,20 +776,23 @@ export function WorkflowQueueTab({
                           {item.speed && item.speed !== '-' && (
                             <span className="text-emerald-300">{item.speed}</span>
                           )}
-                          {item.eta && item.eta !== '-' && (
-                            <span>ETA {item.eta}</span>
-                          )}
+                          {item.eta && item.eta !== '-' && <span>ETA {item.eta}</span>}
                         </div>
                         {item.output_file && (
-                          <span className="truncate max-w-[260px] text-[10px] text-slate-500">
+                          <span className="max-w-[260px] truncate text-[10px] text-slate-500">
                             {item.output_file.split(/[\\/]/).pop()}
                           </span>
                         )}
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
-                        <div
-                          style={{ width: `${pct}%` }}
-                          className={`h-full rounded-full transition-all duration-300 ${
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
+                        <motion.div
+                          initial={false}
+                          animate={{ width: `${pct}%` }}
+                          transition={{
+                            duration: prefersReducedMotion ? 0.01 : 0.3,
+                            ease: 'easeOut',
+                          }}
+                          className={`h-full rounded-full ${
                             item.status === 'completed'
                               ? 'bg-emerald-400'
                               : item.status === 'failed'
@@ -734,8 +807,8 @@ export function WorkflowQueueTab({
                   </div>
                 </div>
 
-                {/* 5-Stage Visual Stepper */}
-                <div className="mt-4 overflow-x-auto border-t border-white/[0.06] pt-4">
+                {/* 5-Stage Spatial Visual Stepper */}
+                <div className="mt-4 overflow-x-auto border-t border-white/[0.07] pt-4">
                   <div className="flex min-w-[460px] items-center justify-between px-1">
                     {PIPELINE_STAGES.map((stage, sIdx) => (
                       <StageNode
@@ -767,7 +840,7 @@ export function WorkflowQueueTab({
                     <span className="break-words">{item.error}</span>
                   </div>
                 )}
-              </article>
+              </motion.article>
             );
           })}
         </div>
@@ -783,7 +856,7 @@ export function WorkflowQueueTab({
           >
             <Terminal className="h-4 w-4 text-emerald-400" />
             <span>Live Workflow Activity Log</span>
-            <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+            <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
               {activeJob.logs.length}
             </span>
             {logsExpanded ? (
@@ -799,7 +872,7 @@ export function WorkflowQueueTab({
                 type="checkbox"
                 checked={autoScrollLogs}
                 onChange={(e) => setAutoScrollLogs(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-white/20 bg-[#090b10] accent-[#ff3b5c]"
+                className="h-3.5 w-3.5 rounded border-white/20 bg-[#060912] accent-[#ff3b5c]"
               />
               Auto-scroll
             </label>
@@ -809,7 +882,7 @@ export function WorkflowQueueTab({
         {logsExpanded && (
           <div
             ref={logContainerRef}
-            className="max-h-64 overflow-y-auto bg-[#07090e] p-4 font-mono text-[11px] leading-relaxed"
+            className="max-h-64 overflow-y-auto bg-[#05070e]/90 p-4 font-mono text-[11px] leading-relaxed"
           >
             {activeJob.logs.length === 0 ? (
               <p className="text-slate-500">Waiting for pipeline events...</p>
@@ -820,7 +893,7 @@ export function WorkflowQueueTab({
                     {formatLogTime(entry.ts)}
                   </span>
                   <span
-                    className={`shrink-0 uppercase font-semibold w-10 ${
+                    className={`w-10 shrink-0 font-semibold uppercase ${
                       entry.level === 'error'
                         ? 'text-rose-400'
                         : entry.level === 'warn'

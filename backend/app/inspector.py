@@ -20,24 +20,6 @@ YOUTUBE_HOSTS = {
     "youtu.be",
 }
 
-CHANNEL_TABS = {
-    "videos",
-    "shorts",
-    "streams",
-    "live",
-    "playlists",
-    "releases",
-    "podcasts",
-    "courses",
-    "featured",
-    "community",
-    "posts",
-    "about",
-    "store",
-    "channels",
-    "search",
-}
-
 HANDLE_RE = re.compile(r"^@[A-Za-z0-9._-]+(?:/.*)?$")
 
 

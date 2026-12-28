@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
+from urllib.parse import parse_qs
 from unittest.mock import MagicMock
 
 import httpx
@@ -189,6 +189,106 @@ def test_translate_retry_on_429_then_succeeds() -> None:
 
     assert attempts == 2
     assert out == ["မင်္ဂလာပါ"]
+
+
+def test_translate_429_fallback_to_clients5_string_list() -> None:
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.host))
+        if request.url.host == "translate.googleapis.com":
+            return httpx.Response(429, text="Too Many Requests")
+
+        assert request.method == "POST"
+        assert request.url.host == "clients5.google.com"
+        assert request.url.path == "/translate_a/t"
+        assert request.url.params["client"] == "dict-chrome-ex"
+        assert request.url.params["sl"] == "en"
+        assert request.url.params["tl"] == "my"
+        assert request.headers.get("user-agent") == "Mozilla/5.0"
+
+        form = parse_qs(request.content.decode("utf-8"))
+        assert form["q"] == ["Hello world\nHow are you?"]
+        return httpx.Response(200, json=["မင်္ဂလာပါ ကမ္ဘာ\nနေကောင်းလား"])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        out = translate_batch_google(
+            ["Hello world", "How are you?"],
+            client=client,
+            max_retries=2,
+            retry_delay=0.001,
+        )
+
+    assert seen == [
+        ("GET", "translate.googleapis.com"),
+        ("GET", "translate.googleapis.com"),
+        ("POST", "clients5.google.com"),
+    ]
+    assert out == ["မင်္ဂလာပါ ကမ္ဘာ", "နေကောင်းလား"]
+
+
+def test_translate_429_fallback_to_clients5_nested_lang_list() -> None:
+    fallback_called = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal fallback_called
+        if request.url.host == "translate.googleapis.com":
+            return httpx.Response(429, text="Rate limited")
+
+        fallback_called = True
+        assert request.method == "POST"
+        assert request.url.host == "clients5.google.com"
+        assert request.url.params["client"] == "dict-chrome-ex"
+        assert request.headers.get("user-agent") == "Mozilla/5.0"
+        return httpx.Response(200, json=[["မင်္ဂလာပါ\nကျေးဇူးတင်ပါတယ်", "en"]])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        out = translate_batch_google(
+            ["Hello", "Thank you"],
+            client=client,
+            max_retries=2,
+            retry_delay=0.001,
+        )
+
+    assert fallback_called is True
+    assert out == ["မင်္ဂလာပါ", "ကျေးဇူးတင်ပါတယ်"]
+
+
+def test_translate_403_immediate_fallback_to_clients5() -> None:
+    hosts_called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts_called.append(request.url.host)
+        if request.url.host == "translate.googleapis.com":
+            return httpx.Response(403, text="Forbidden")
+        return httpx.Response(200, json=[["ကြိုဆိုပါတယ်", "en"]])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        out = translate_batch_google(
+            ["Welcome"],
+            client=client,
+            max_retries=3,
+            retry_delay=0.001,
+        )
+
+    assert hosts_called == ["translate.googleapis.com", "clients5.google.com"]
+    assert out == ["ကြိုဆိုပါတယ်"]
+
+
+def test_translate_primary_and_fallback_both_fail_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "translate.googleapis.com":
+            return httpx.Response(429, text="Too Many Requests")
+        return httpx.Response(503, text="Service Unavailable")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(RuntimeError, match="clients5 fallback failed"):
+            translate_batch_google(
+                ["Hello"],
+                client=client,
+                max_retries=2,
+                retry_delay=0.001,
+            )
 
 
 def test_translate_srt_file_utf8(tmp_path: Path) -> None:

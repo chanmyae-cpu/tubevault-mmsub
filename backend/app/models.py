@@ -6,7 +6,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from .config import get_default_output_dir
+from .config import APP_VERSION, PAGES_URL, REPO_URL, get_default_output_dir
 
 CookiesBrowser = Literal["none", "chrome", "edge", "firefox", "brave"]
 SourceType = Literal["channel", "playlist", "video"]
@@ -38,6 +38,7 @@ STAGE_ORDER: tuple[StageName, ...] = (
 
 
 def default_stages() -> dict[StageName, StageStatus]:
+    """Return a fresh 5-stage pipeline status map initialized to pending."""
     return {
         "inspect": "pending",
         "download": "pending",
@@ -48,7 +49,12 @@ def default_stages() -> dict[StageName, StageStatus]:
 
 
 class HealthResponse(BaseModel):
+    """System health check and runtime capability payload."""
+
     status: Literal["ok"] = "ok"
+    version: str = APP_VERSION
+    repo_url: str = REPO_URL
+    pages_url: str = PAGES_URL
     yt_dlp: str
     ffmpeg: Optional[str] = None
     default_output_dir: str

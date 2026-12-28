@@ -1,4 +1,4 @@
-"""Background job orchestration, 5-stage pipeline execution, cancellation, and SSE fanout."""
+"""Background job orchestration, 5-stage pipeline execution, local AI MMSub jobs, cancellation, and SSE fanout."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from .config import detect_ffmpeg, get_yt_dlp_cmd, register_allowed_dir
 from .inspector import load_archive_ids
 from .models import (
     CreateJobRequest,
+    GenerateSubtitlesRequest,
     JobItemState,
     JobProgress,
     JobState,
@@ -177,10 +178,20 @@ class JobManager:
     def __init__(self, item_executor: Optional[Callable[["JobManager", str, int], None]] = None) -> None:
         self._lock = threading.RLock()
         self._jobs: dict[str, JobState] = {}
+        # Transient in-memory API keys keyed by job_id — NEVER stored in JobState, logs, or SSE events.
+        self._job_secrets: dict[str, Optional[str]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_procs: dict[str, set[subprocess.Popen[Any]]] = {}
         self._subscribers: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[JobState]]]] = {}
         self._custom_item_executor = item_executor
+
+    def _get_job_api_key(self, job_id: str) -> Optional[str]:
+        with self._lock:
+            return self._job_secrets.get(job_id)
+
+    def _clear_job_api_key(self, job_id: str) -> None:
+        with self._lock:
+            self._job_secrets.pop(job_id, None)
 
     def create_job(self, req: CreateJobRequest) -> JobState:
         now = _utc_now_iso()
@@ -204,6 +215,7 @@ class JobManager:
             for item in req.items
         ]
 
+        # SECURITY: Strip ai_api_key — never store it in JobState.options or logs!
         job = JobState(
             id=job_id,
             source_title=req.source_title,
@@ -213,12 +225,16 @@ class JobManager:
             updated_at=now,
             output_dir=output_dir,
             options={
+                "job_type": "download",
                 "quality": req.quality,
                 "subtitle_lang": req.subtitle_lang,
                 "subtitle_mode": req.subtitle_mode,
                 "embed_subtitles": req.embed_subtitles,
                 "cookies_browser": req.cookies_browser,
                 "use_archive": req.use_archive,
+                "whisper_model": req.whisper_model,
+                "ai_provider": req.ai_provider,
+                "ai_model": req.ai_model,
             },
             progress=JobProgress(total=len(items)),
             items=items,
@@ -231,8 +247,11 @@ class JobManager:
             ],
         )
 
+        secret_key = (req.ai_api_key or "").strip() or None
         with self._lock:
             self._jobs[job_id] = job
+            if secret_key:
+                self._job_secrets[job_id] = secret_key
             self._cancel_events[job_id] = threading.Event()
             self._active_procs[job_id] = set()
             self._subscribers[job_id] = []
@@ -242,6 +261,98 @@ class JobManager:
             target=self._run_job,
             args=(job_id,),
             name=f"tubevault-job-{job_id}",
+            daemon=True,
+        )
+        worker.start()
+        return snapshot
+
+    def create_local_subtitle_job(self, req: GenerateSubtitlesRequest) -> JobState:
+        """Create a background job to generate AI Myanmar/English subtitles for existing local videos."""
+        now = _utc_now_iso()
+        job_id = uuid.uuid4().hex[:12]
+
+        resolved_files = [Path(fp).expanduser().resolve() for fp in req.file_paths]
+        if req.output_dir:
+            output_dir = str(Path(req.output_dir).expanduser().resolve())
+        else:
+            output_dir = str(resolved_files[0].parent)
+        register_allowed_dir(output_dir)
+
+        items: list[JobItemState] = []
+        for idx, media_path in enumerate(resolved_files):
+            stages = default_stages()
+            stages["inspect"] = "done"
+            stages["download"] = "skipped"
+            stages["merge"] = "skipped"
+            items.append(
+                JobItemState(
+                    id=f"local-{idx + 1}-{uuid.uuid4().hex[:6]}",
+                    title=media_path.stem,
+                    url=str(media_path),
+                    thumbnail="",
+                    status="pending",
+                    percent=0.0,
+                    speed="",
+                    eta="",
+                    current_stage="subtitles",
+                    stages=stages,
+                    output_file=str(media_path),
+                )
+            )
+
+        folder_name = Path(output_dir).name or output_dir
+        source_title = (
+            f"AI MMSub · {resolved_files[0].stem}"
+            if len(resolved_files) == 1
+            else f"AI MMSub Batch · {folder_name} ({len(resolved_files)} videos)"
+        )
+
+        # SECURITY: Strip ai_api_key — never store it in JobState.options or logs!
+        job = JobState(
+            id=job_id,
+            source_title=source_title,
+            source_url=output_dir,
+            status="queued",
+            created_at=now,
+            updated_at=now,
+            output_dir=output_dir,
+            options={
+                "job_type": "local_subtitles",
+                "subtitle_lang": req.subtitle_lang,
+                "subtitle_mode": "ai_whisper_translate",
+                "embed_subtitles": req.embed_subtitles,
+                "whisper_model": req.whisper_model,
+                "ai_provider": req.ai_provider,
+                "ai_model": req.ai_model,
+            },
+            progress=JobProgress(total=len(items)),
+            items=items,
+            logs=[
+                LogEntry(
+                    ts=now,
+                    level="info",
+                    message=(
+                        f"AI MMSub job queued for {len(items)} local video(s) "
+                        f"(whisper={req.whisper_model}, translator={req.ai_provider})"
+                    ),
+                )
+            ],
+        )
+
+        secret_key = (req.ai_api_key or "").strip() or None
+        with self._lock:
+            self._jobs[job_id] = job
+            if secret_key:
+                self._job_secrets[job_id] = secret_key
+            self._cancel_events[job_id] = threading.Event()
+            self._active_procs[job_id] = set()
+            self._subscribers[job_id] = []
+            snapshot = job.model_copy(deep=True)
+
+        worker = threading.Thread(
+            target=self._run_job,
+            args=(job_id,),
+            name=f"tubevault-aisub-{job_id}",
             daemon=True,
         )
         worker.start()
@@ -299,7 +410,9 @@ class JobManager:
 
         return snapshot
 
-    def subscribe(self, job_id: str, loop: asyncio.AbstractEventLoop) -> tuple[Optional[JobState], Optional[asyncio.Queue[JobState]]]:
+    def subscribe(
+        self, job_id: str, loop: asyncio.AbstractEventLoop
+    ) -> tuple[Optional[JobState], Optional[asyncio.Queue[JobState]]]:
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
@@ -415,69 +528,78 @@ class JobManager:
         self._mutate(job_id, _upd)
 
     def _run_job(self, job_id: str) -> None:
-        def _start(job: JobState) -> None:
-            if job.status == "queued":
-                job.status = "running"
-                self._append_log_unlocked(job, "info", f"Starting job: {job.source_title}")
+        try:
+            def _start(job: JobState) -> None:
+                if job.status == "queued":
+                    job.status = "running"
+                    self._append_log_unlocked(job, "info", f"Starting job: {job.source_title}")
 
-        initial = self._mutate(job_id, _start)
-        if not initial:
-            return
-
-        total_items = len(initial.items)
-        for idx in range(total_items):
-            if self.is_cancelled(job_id):
-                break
-            try:
-                if self._custom_item_executor is not None:
-                    self._custom_item_executor(self, job_id, idx)
-                else:
-                    self._process_item(job_id, idx)
-            except InterruptedError:
-                break
-            except Exception as exc:
-                self._mark_item_failed(job_id, idx, str(exc))
-
-        # Finalize job status
-        def _finalize(job: JobState) -> None:
-            if self.is_cancelled(job_id) or job.status == "cancelled":
-                for item in job.items:
-                    if item.status in ("pending", "running"):
-                        item.status = "cancelled"
-                        item.speed = ""
-                        item.eta = ""
-                job.status = "cancelled"
+            initial = self._mutate(job_id, _start)
+            if not initial:
                 return
 
-            failed_count = sum(1 for i in job.items if i.status == "failed")
-            ok_count = sum(1 for i in job.items if i.status in ("completed", "skipped"))
-            if failed_count == 0:
-                job.status = "completed"
-                self._append_log_unlocked(job, "info", "Job completed successfully.")
-            elif ok_count > 0:
-                job.status = "completed_with_errors"
-                self._append_log_unlocked(
-                    job,
-                    "warn",
-                    f"Job completed with errors ({ok_count} succeeded/skipped, {failed_count} failed).",
-                )
-            else:
-                job.status = "failed"
-                self._append_log_unlocked(job, "error", "Job failed: all items encountered errors.")
+            job_type = str(initial.options.get("job_type", "download"))
+            total_items = len(initial.items)
+            for idx in range(total_items):
+                if self.is_cancelled(job_id):
+                    break
+                try:
+                    if self._custom_item_executor is not None:
+                        self._custom_item_executor(self, job_id, idx)
+                    elif job_type == "local_subtitles":
+                        self._process_local_subtitle_item(job_id, idx)
+                    else:
+                        self._process_item(job_id, idx)
+                except InterruptedError:
+                    break
+                except Exception as exc:
+                    self._mark_item_failed(job_id, idx, str(exc))
 
-        self._mutate(job_id, _finalize)
+            def _finalize(job: JobState) -> None:
+                if self.is_cancelled(job_id) or job.status == "cancelled":
+                    for item in job.items:
+                        if item.status in ("pending", "running"):
+                            item.status = "cancelled"
+                            item.speed = ""
+                            item.eta = ""
+                    job.status = "cancelled"
+                    return
+
+                failed_count = sum(1 for i in job.items if i.status == "failed")
+                ok_count = sum(1 for i in job.items if i.status in ("completed", "skipped"))
+                if failed_count == 0:
+                    job.status = "completed"
+                    self._append_log_unlocked(job, "info", "Job completed successfully.")
+                elif ok_count > 0:
+                    job.status = "completed_with_errors"
+                    self._append_log_unlocked(
+                        job,
+                        "warn",
+                        f"Job completed with errors ({ok_count} succeeded/skipped, {failed_count} failed).",
+                    )
+                else:
+                    job.status = "failed"
+                    self._append_log_unlocked(job, "error", "Job failed: all items encountered errors.")
+
+            self._mutate(job_id, _finalize)
+        finally:
+            # Always clear transient API key from memory once the job finishes
+            self._clear_job_api_key(job_id)
 
     def _mark_item_failed(self, job_id: str, item_idx: int, error_msg: str) -> None:
+        secret = self._get_job_api_key(job_id)
+        safe_err = error_msg.replace(secret, "[REDACTED]") if secret else error_msg
+
         def _upd(job: JobState) -> None:
             item = job.items[item_idx]
             if item.status == "cancelled":
                 return
             item.status = "failed"
-            item.error = error_msg
+            item.error = safe_err
             item.speed = ""
             item.eta = ""
             item.stages[item.current_stage] = "error"
-            self._append_log_unlocked(job, "error", f"[{item.title}] Failed: {error_msg}")
+            self._append_log_unlocked(job, "error", f"[{item.title}] Failed: {safe_err}")
 
         self._mutate(job_id, _upd)
 
@@ -486,7 +608,6 @@ class JobManager:
             p = Path(reported_path.strip())
             if p.is_file():
                 return p
-        # Fallback search by [video_id] in output_dir
         marker = f"[{video_id}]"
         candidates = [
             f
@@ -498,6 +619,122 @@ class JobManager:
             return candidates[0]
         return None
 
+    def _process_local_subtitle_item(self, job_id: str, item_idx: int) -> None:
+        """Run AI Whisper + AI Burmese translation + optional FFmpeg mux on an existing local video."""
+        job_snap = self.get_job(job_id)
+        if not job_snap:
+            return
+        item_snap = job_snap.items[item_idx]
+        media_path = Path(item_snap.output_file or item_snap.url).expanduser().resolve()
+        options = job_snap.options
+        subtitle_lang = str(options.get("subtitle_lang", "my"))
+        embed_subtitles = bool(options.get("embed_subtitles", True))
+        whisper_model = str(options.get("whisper_model", "base"))
+        ai_provider = str(options.get("ai_provider", "auto"))
+        ai_model = options.get("ai_model")
+        ai_api_key = self._get_job_api_key(job_id)
+        ffmpeg_path = detect_ffmpeg()
+
+        def _begin(job: JobState) -> None:
+            it = job.items[item_idx]
+            it.status = "running"
+            it.stages["inspect"] = "done"
+            it.stages["download"] = "skipped"
+            it.stages["merge"] = "skipped"
+            it.stages["subtitles"] = "running"
+            it.current_stage = "subtitles"
+            it.percent = 5.0
+            self._append_log_unlocked(
+                job,
+                "info",
+                f"[{it.title}] Generating AI subtitles ({subtitle_lang}, whisper={whisper_model})...",
+            )
+
+        self._mutate(job_id, _begin)
+
+        if self.is_cancelled(job_id):
+            raise InterruptedError("Cancelled")
+
+        if not media_path.is_file():
+            raise RuntimeError(f"Local media file not found: {media_path.name}")
+
+        def _sub_log(level: str, message: str) -> None:
+            lvl: LogLevel = "warn" if level == "warn" else ("error" if level == "error" else "info")
+            self.add_log(job_id, lvl, f"[{item_snap.title}] {message}")
+
+        last_pct_emit = 0.0
+
+        def _on_progress(raw_pct: float) -> None:
+            nonlocal last_pct_emit
+            now_ts = datetime.now(timezone.utc).timestamp()
+            scaled = round(5.0 + max(0.0, min(100.0, raw_pct)) * 0.88, 1)
+            if now_ts - last_pct_emit >= 0.3 or raw_pct >= 100.0:
+                last_pct_emit = now_ts
+
+                def _upd(job: JobState, p: float = scaled) -> None:
+                    it = job.items[item_idx]
+                    it.percent = max(it.percent, p)
+
+                self._mutate(job_id, _upd)
+
+        sub_res = process_subtitles(
+            video_url="",
+            video_path=media_path,
+            subtitle_lang=subtitle_lang,
+            subtitle_mode="ai_whisper_translate",
+            embed_subtitles=embed_subtitles,
+            cookies_browser="none",
+            ffmpeg_path=ffmpeg_path,
+            log_fn=_sub_log,
+            register_proc=lambda p: self._register_proc(job_id, p),
+            unregister_proc=lambda p: self._unregister_proc(job_id, p),
+            is_cancelled=lambda: self.is_cancelled(job_id),
+            whisper_model=whisper_model,
+            ai_provider=ai_provider,
+            ai_api_key=ai_api_key,
+            ai_model=str(ai_model) if ai_model else None,
+            progress_cb=_on_progress,
+        )
+
+        if self.is_cancelled(job_id):
+            raise InterruptedError("Cancelled")
+
+        if not sub_res.subtitle_files:
+            err_detail = "; ".join(sub_res.warnings) if sub_res.warnings else "No subtitle files were generated."
+            raise RuntimeError(err_detail)
+
+        def _finish_subs(job: JobState) -> None:
+            it = job.items[item_idx]
+            it.subtitle_files = list(sub_res.subtitle_files)
+            it.subtitle_info = sub_res.subtitle_info
+            it.stages["subtitles"] = "done"
+            it.percent = max(it.percent, 95.0)
+
+        self._mutate(job_id, _finish_subs)
+
+        # Verify stage
+        self._set_stage(job_id, item_idx, "verify", "running")
+        for sub_file in sub_res.subtitle_files:
+            sf_path = Path(sub_file)
+            if not sf_path.is_file() or sf_path.stat().st_size <= 0:
+                raise RuntimeError(f"Generated subtitle file is missing or empty: {sf_path.name}")
+
+        def _finish_item(job: JobState) -> None:
+            it = job.items[item_idx]
+            it.stages["verify"] = "done"
+            it.current_stage = "verify"
+            it.status = "completed"
+            it.percent = 100.0
+            it.speed = ""
+            it.eta = ""
+            self._append_log_unlocked(
+                job,
+                "info",
+                f"[{it.title}] Completed AI subtitles: {it.subtitle_info or 'done'}",
+            )
+
+        self._mutate(job_id, _finish_item)
+
     def _process_item(self, job_id: str, item_idx: int) -> None:
         job_snap = self.get_job(job_id)
         if not job_snap:
@@ -507,10 +744,14 @@ class JobManager:
         options = job_snap.options
         quality = str(options.get("quality", "1080p"))
         subtitle_lang = str(options.get("subtitle_lang", "my"))
-        subtitle_mode = str(options.get("subtitle_mode", "auto_with_translate_fallback"))
+        subtitle_mode = str(options.get("subtitle_mode", "auto_with_ai_fallback"))
         embed_subtitles = bool(options.get("embed_subtitles", True))
         cookies_browser = str(options.get("cookies_browser", "none"))
         use_archive = bool(options.get("use_archive", True))
+        whisper_model = str(options.get("whisper_model", "base"))
+        ai_provider = str(options.get("ai_provider", "auto"))
+        ai_model = options.get("ai_model")
+        ai_api_key = self._get_job_api_key(job_id)
         ffmpeg_path = detect_ffmpeg()
 
         # ---------------- STAGE 1: INSPECT ----------------
@@ -724,6 +965,10 @@ class JobManager:
                 register_proc=lambda p: self._register_proc(job_id, p),
                 unregister_proc=lambda p: self._unregister_proc(job_id, p),
                 is_cancelled=lambda: self.is_cancelled(job_id),
+                whisper_model=whisper_model,
+                ai_provider=ai_provider,
+                ai_api_key=ai_api_key,
+                ai_model=str(ai_model) if ai_model else None,
             )
 
             def _finish_subs(job: JobState) -> None:

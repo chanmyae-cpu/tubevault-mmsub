@@ -36,15 +36,28 @@ on:
         required: false
         default: true
         type: boolean
+      use_ai_whisper:
+        description: "Run local AI Whisper speech-to-text when YouTube captions are missing or blocked"
+        required: false
+        default: true
+        type: boolean
+      whisper_model:
+        description: "AI Whisper model size (tiny = fastest, base = balanced accuracy)"
+        required: false
+        default: "base"
+        type: choice
+        options:
+          - "tiny"
+          - "base"
 
 permissions:
   contents: read
 
 jobs:
   download:
-    name: Download & Package Artifact
+    name: Download & AI MMSub Package Artifact
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -59,21 +72,25 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Install FFmpeg and yt-dlp
+      - name: Install FFmpeg, yt-dlp, and faster-whisper
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
-          python -m pip install --upgrade pip yt-dlp
+          sudo apt-get install -y --no-install-recommends ffmpeg libgomp1
+          python -m pip install --upgrade pip yt-dlp faster-whisper numpy
           yt-dlp --version
           ffmpeg -version | head -n 1
+          python -c "import faster_whisper, numpy; print('faster-whisper', faster_whisper.__version__, 'numpy', numpy.__version__)"
 
-      - name: Run YouTube download & Myanmar subtitle pipeline
+      - name: Run YouTube download & AI Myanmar subtitle pipeline
         env:
           INPUT_URL: ${{ inputs.url }}
           INPUT_QUALITY: ${{ inputs.quality }}
           INPUT_SUBTITLE_LANG: ${{ inputs.subtitle_lang }}
           INPUT_MAX_ITEMS: ${{ inputs.max_items }}
           INPUT_EMBED_SUBTITLES: ${{ inputs.embed_subtitles }}
+          INPUT_USE_AI_WHISPER: ${{ inputs.use_ai_whisper }}
+          INPUT_WHISPER_MODEL: ${{ inputs.whisper_model }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ARTIFACT_DIR: ${{ github.workspace }}/yt-artifact
         run: |
           python - <<'PYEOF'
@@ -83,15 +100,21 @@ jobs:
           import shutil
           import subprocess
           import sys
+          import tempfile
           import time
+          import urllib.error
           import urllib.parse
           import urllib.request
+          import wave
           from pathlib import Path
 
           raw_url = os.environ.get("INPUT_URL", "").strip()
           quality = os.environ.get("INPUT_QUALITY", "1080p").strip()
           subtitle_lang = os.environ.get("INPUT_SUBTITLE_LANG", "my").strip()
-          embed_subs = os.environ.get("INPUT_EMBED_SUBTITLES", "true").lower() == "true"
+          embed_subs = os.environ.get("INPUT_EMBED_SUBTITLES", "true").strip().lower() in {"true", "1", "yes"}
+          use_ai_whisper = os.environ.get("INPUT_USE_AI_WHISPER", "true").strip().lower() in {"true", "1", "yes"}
+          whisper_model_name = (os.environ.get("INPUT_WHISPER_MODEL") or "base").strip().lower()
+          gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
           artifact_dir = Path(os.environ["ARTIFACT_DIR"])
           artifact_dir.mkdir(parents=True, exist_ok=True)
 
@@ -102,6 +125,9 @@ jobs:
               sys.exit("Error: max_items must be an integer between 1 and 10.")
           if not (1 <= max_items <= 10):
               sys.exit(f"Error: max_items must be between 1 and 10 (got {max_items}).")
+
+          if whisper_model_name not in {"tiny", "base"}:
+              sys.exit(f"Error: unsupported whisper_model '{whisper_model_name}'.")
 
           # Normalize URL safely
           if raw_url.startswith("@"):
@@ -150,7 +176,6 @@ jobs:
           else:
               dl_cmd.extend(["-x", "--audio-format", "m4a"])
 
-          # Also request subtitles during download when enabled
           want_my = subtitle_lang in {"my", "my+en"}
           want_en = subtitle_lang in {"en", "my+en"}
           if subtitle_lang != "none":
@@ -180,12 +205,20 @@ jobs:
           if not media_files:
               sys.exit("Error: No media files were downloaded. Check the URL or YouTube availability.")
 
-          # SRT parsing, deduplication & Google Translate fallback helpers
+          # SRT formatting, parsing & deduplication helpers
           SRT_BLOCK_RE = re.compile(
               r"(\d+)\s*\n(\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3})\s*\n(.*?)(?=\n{2,}|\Z)",
               re.DOTALL,
           )
           TAG_RE = re.compile(r"<[^>]+>")
+          NUMBERED_LINE_RE = re.compile(r"^\s*\[?(\d+)\]?[:.\)\-]\s*(.*)$")
+
+          def format_srt_timestamp(seconds: float) -> str:
+              total_ms = max(0, int(round(seconds * 1000)))
+              hours, rem = divmod(total_ms, 3_600_000)
+              minutes, rem = divmod(rem, 60_000)
+              secs, ms = divmod(rem, 1000)
+              return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
 
           def parse_and_dedup_srt(srt_text: str) -> list[tuple[str, str]]:
               cues: list[tuple[str, str]] = []
@@ -196,7 +229,6 @@ jobs:
                   lines = [ln for ln in raw_lines if ln]
                   if not lines:
                       continue
-                  # Remove rolling overlap with previous cue
                   if prev_clean and len(lines) > 1 and lines[0] == prev_clean:
                       lines = lines[1:]
                   text = "\n".join(lines).strip()
@@ -206,83 +238,281 @@ jobs:
                   cues.append((timing, text))
               return cues
 
-          def translate_batch_to_my(texts: list[str]) -> list[str]:
+          # Lazy-loaded local AI Whisper engine (faster-whisper CPU int8)
+          _whisper_model = None
+
+          def get_whisper_model():
+              global _whisper_model
+              if _whisper_model is None:
+                  from faster_whisper import WhisperModel
+                  print(f"Loading faster-whisper model '{whisper_model_name}' (cpu/int8)...", flush=True)
+                  _whisper_model = WhisperModel(whisper_model_name, device="cpu", compute_type="int8")
+              return _whisper_model
+
+          def load_pcm16_wav_float32(wav_path: Path):
+              import numpy as np
+
+              with wave.open(str(wav_path), "rb") as wf:
+                  n_channels = wf.getnchannels()
+                  sample_width = wf.getsampwidth()
+                  if sample_width != 2:
+                      raise ValueError(f"Expected 16-bit PCM WAV, got {sample_width * 8}-bit")
+                  raw = wf.readframes(wf.getnframes())
+              if not raw:
+                  return np.zeros(0, dtype=np.float32)
+              samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+              if n_channels > 1:
+                  samples = samples.reshape(-1, n_channels).mean(axis=1)
+              return np.ascontiguousarray(samples, dtype=np.float32)
+
+          def transcribe_with_whisper(media_path: Path, out_srt: Path) -> tuple[bool, str]:
+              tmp_wav: Path | None = None
+              try:
+                  with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                      tmp_wav = Path(tf.name)
+                  ff = run_cmd(
+                      [
+                          "ffmpeg",
+                          "-y",
+                          "-i",
+                          str(media_path),
+                          "-vn",
+                          "-ac",
+                          "1",
+                          "-ar",
+                          "16000",
+                          "-c:a",
+                          "pcm_s16le",
+                          str(tmp_wav),
+                      ],
+                      check=False,
+                  )
+                  if ff.returncode != 0 or not tmp_wav.exists() or tmp_wav.stat().st_size == 0:
+                      print(f"Warning: FFmpeg WAV extraction failed for {media_path.name}.", flush=True)
+                      return False, ""
+                  audio_array = load_pcm16_wav_float32(tmp_wav)
+                  if audio_array.size == 0:
+                      print(f"Warning: Extracted audio was empty for {media_path.name}.", flush=True)
+                      return False, ""
+                  model = get_whisper_model()
+                  segments, info = model.transcribe(audio_array, beam_size=5, vad_filter=True)
+                  blocks: list[str] = []
+                  idx = 0
+                  for seg in segments:
+                      text = (seg.text or "").strip()
+                      if not text:
+                          continue
+                      idx += 1
+                      start_ts = format_srt_timestamp(seg.start)
+                      end_ts = format_srt_timestamp(max(seg.end, seg.start + 0.2))
+                      blocks.append(f"{idx}\n{start_ts} --> {end_ts}\n{text}")
+                  if not blocks:
+                      print(f"Warning: Whisper found no speech segments in {media_path.name}.", flush=True)
+                      return False, ""
+                  out_srt.write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
+                  detected_lang = getattr(info, "language", "") or "en"
+                  print(f"Whisper transcribed {len(blocks)} cues (detected language: {detected_lang}).", flush=True)
+                  return True, detected_lang
+              except Exception as exc:
+                  print(f"Warning: Whisper transcription failed for {media_path.name}: {exc}", flush=True)
+                  return False, ""
+              finally:
+                  if tmp_wav is not None:
+                      tmp_wav.unlink(missing_ok=True)
+
+          # Optional Gemini AI Burmese translator (via GEMINI_API_KEY secret)
+          def translate_batch_gemini(texts: list[str]) -> list[str] | None:
+              if not gemini_api_key or not texts:
+                  return None
+              numbered_input = "\n".join(
+                  f"{i}. {t.replace(chr(10), ' ')}" for i, t in enumerate(texts, start=1)
+              )
+              prompt = (
+                  "Translate each numbered subtitle line below into natural, accurate Myanmar (Burmese Unicode) "
+                  "for video subtitles. Keep technical terms, software names, and CLI commands readable. "
+                  f"Return ONLY the exact same {len(texts)} numbered lines in the format `1. <translation>` "
+                  "with no extra commentary or markdown fences.\n\n"
+                  f"{numbered_input}"
+              )
+              body = json.dumps({
+                  "contents": [{"parts": [{"text": prompt}]}],
+                  "generationConfig": {"temperature": 0.2},
+              }).encode("utf-8")
+              endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+              req = urllib.request.Request(
+                  endpoint,
+                  data=body,
+                  method="POST",
+                  headers={
+                      "Content-Type": "application/json",
+                      "x-goog-api-key": gemini_api_key,
+                  },
+              )
+              for attempt in range(2):
+                  try:
+                      with urllib.request.urlopen(req, timeout=45) as resp:
+                          payload = json.loads(resp.read().decode("utf-8"))
+                      candidates = payload.get("candidates") or []
+                      if not candidates:
+                          return None
+                      parts = candidates[0].get("content", {}).get("parts") or []
+                      raw_text = "".join(p.get("text", "") for p in parts).strip()
+                      mapped: dict[int, str] = {}
+                      for line in raw_text.splitlines():
+                          m = NUMBERED_LINE_RE.match(line.strip())
+                          if m:
+                              num = int(m.group(1))
+                              val = m.group(2).strip()
+                              if 1 <= num <= len(texts) and val:
+                                  mapped[num] = val
+                      if len(mapped) == len(texts):
+                          return [mapped[i] for i in range(1, len(texts) + 1)]
+                      print(f"Warning: Gemini returned {len(mapped)}/{len(texts)} numbered cues; falling back.", flush=True)
+                      return None
+                  except urllib.error.HTTPError as exc:
+                      print(f"Warning: Gemini API HTTP {exc.code} (attempt {attempt + 1}); falling back if needed.", flush=True)
+                      time.sleep(1.5 * (attempt + 1))
+                  except Exception as exc:
+                      print(f"Warning: Gemini translation error (attempt {attempt + 1}): {type(exc).__name__}", flush=True)
+                      time.sleep(1.5 * (attempt + 1))
+              return None
+
+          # Free Google Translate Burmese fallback (gtx with automatic clients5 fallback on 429/403)
+          def _google_translate_text(payload: str, sl: str = "auto", tl: str = "my") -> str:
+              params = urllib.parse.urlencode({
+                  "client": "gtx",
+                  "sl": sl,
+                  "tl": tl,
+                  "dt": "t",
+                  "q": payload,
+              })
+              gtx_req = urllib.request.Request(
+                  f"https://translate.googleapis.com/translate_a/single?{params}",
+                  headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
+              )
+              for attempt in range(2):
+                  try:
+                      with urllib.request.urlopen(gtx_req, timeout=20) as resp:
+                          data = json.loads(resp.read().decode("utf-8"))
+                      translated = "".join(seg[0] for seg in data[0] if seg and seg[0])
+                      if translated.strip():
+                          return translated
+                      break
+                  except urllib.error.HTTPError as exc:
+                      print(f"Google Translate gtx HTTP {exc.code}; switching to clients5 fallback.", flush=True)
+                      if exc.code in {403, 429}:
+                          break
+                      time.sleep(1.0 * (attempt + 1))
+                  except Exception as exc:
+                      print(f"Google Translate gtx attempt {attempt + 1} failed: {exc}", flush=True)
+                      time.sleep(1.0 * (attempt + 1))
+
+              c5_params = urllib.parse.urlencode({
+                  "client": "dict-chrome-ex",
+                  "sl": sl,
+                  "tl": tl,
+              })
+              c5_body = urllib.parse.urlencode({"q": payload}).encode("utf-8")
+              c5_req = urllib.request.Request(
+                  f"https://clients5.google.com/translate_a/t?{c5_params}",
+                  data=c5_body,
+                  method="POST",
+                  headers={
+                      "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+                  },
+              )
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(c5_req, timeout=20) as resp:
+                          data = json.loads(resp.read().decode("utf-8"))
+                      if isinstance(data, str):
+                          return data
+                      if isinstance(data, list) and data:
+                          if all(isinstance(x, str) for x in data):
+                              return "\n".join(data)
+                          parts_out = []
+                          for item in data:
+                              if isinstance(item, list) and item and isinstance(item[0], str):
+                                  parts_out.append(item[0])
+                              elif isinstance(item, str):
+                                  parts_out.append(item)
+                          if parts_out:
+                              return "\n".join(parts_out)
+                      raise ValueError(f"Unexpected clients5 response format: {type(data).__name__}")
+                  except Exception as exc:
+                      print(f"Google Translate clients5 attempt {attempt + 1} failed: {exc}", flush=True)
+                      time.sleep(1.5 * (attempt + 1))
+              raise RuntimeError("All free Google Translate endpoints failed")
+
+          def translate_batch_google(texts: list[str]) -> list[str]:
               if not texts:
                   return []
               sep = "\n<<<TBV_SEP>>>\n"
               payload = sep.join(texts)
-              params = urllib.parse.urlencode({
-                  "client": "gtx",
-                  "sl": "en",
-                  "tl": "my",
-                  "dt": "t",
-                  "q": payload,
-              })
-              endpoint = f"https://translate.googleapis.com/translate_a/single?{params}"
-              req = urllib.request.Request(
-                  endpoint,
-                  headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
-              )
-              for attempt in range(3):
-                  try:
-                      with urllib.request.urlopen(req, timeout=20) as resp:
-                          data = json.loads(resp.read().decode("utf-8"))
-                      translated = "".join(seg[0] for seg in data[0] if seg and seg[0])
-                      parts = [p.strip() for p in re.split(r"\s*<<<\s*TBV_SEP\s*>>>\s*", translated)]
-                      if len(parts) == len(texts):
-                          return parts
-                      # Fallback: translate line-by-line if separator count drifted
-                      break
-                  except Exception as exc:
-                      print(f"Translation batch attempt {attempt + 1} failed: {exc}", flush=True)
-                      time.sleep(1.5 * (attempt + 1))
+              try:
+                  translated = _google_translate_text(payload, sl="auto", tl="my")
+                  parts = [p.strip() for p in re.split(r"\s*<<<\s*TBV_SEP\s*>>>\s*", translated)]
+                  if len(parts) == len(texts):
+                      return parts
+              except Exception as exc:
+                  print(f"Batch Google Translate failed ({exc}); falling back per-cue.", flush=True)
 
-              # Per-cue fallback
               results: list[str] = []
               for item in texts:
-                  params = urllib.parse.urlencode({
-                      "client": "gtx",
-                      "sl": "en",
-                      "tl": "my",
-                      "dt": "t",
-                      "q": item,
-                  })
-                  req = urllib.request.Request(
-                      f"https://translate.googleapis.com/translate_a/single?{params}",
-                      headers={"User-Agent": "Mozilla/5.0"},
-                  )
                   try:
-                      with urllib.request.urlopen(req, timeout=15) as resp:
-                          data = json.loads(resp.read().decode("utf-8"))
-                      results.append("".join(seg[0] for seg in data[0] if seg and seg[0]).strip() or item)
+                      results.append(_google_translate_text(item, sl="auto", tl="my").strip() or item)
                   except Exception:
                       results.append(item)
                   time.sleep(0.1)
               return results
 
-          def translate_srt_to_myanmar(en_srt: Path, my_srt: Path) -> bool:
-              cues = parse_and_dedup_srt(en_srt.read_text(encoding="utf-8", errors="replace"))
+          def translate_srt_to_myanmar(src_srt: Path, my_srt: Path) -> tuple[bool, str]:
+              cues = parse_and_dedup_srt(src_srt.read_text(encoding="utf-8", errors="replace"))
               if not cues:
-                  return False
+                  return False, ""
               translated_texts: list[str] = []
               batch: list[str] = []
               batch_chars = 0
+              used_gemini = False
+              used_google = False
+
+              def flush_batch(items: list[str]) -> None:
+                  nonlocal used_gemini, used_google
+                  if gemini_api_key:
+                      gem = translate_batch_gemini(items)
+                      if gem is not None:
+                          translated_texts.extend(gem)
+                          used_gemini = True
+                          return
+                  translated_texts.extend(translate_batch_google(items))
+                  used_google = True
+
+              max_batch_chars = 2400 if gemini_api_key else 1400
+              max_batch_len = 30 if gemini_api_key else 20
+
               for _, text in cues:
-                  if batch and (batch_chars + len(text) > 1400 or len(batch) >= 20):
-                      translated_texts.extend(translate_batch_to_my(batch))
+                  if batch and (batch_chars + len(text) > max_batch_chars or len(batch) >= max_batch_len):
+                      flush_batch(batch)
                       batch = []
                       batch_chars = 0
                       time.sleep(0.25)
                   batch.append(text)
                   batch_chars += len(text)
               if batch:
-                  translated_texts.extend(translate_batch_to_my(batch))
+                  flush_batch(batch)
 
               out_blocks = []
               for idx, ((timing, _), tr_text) in enumerate(zip(cues, translated_texts), start=1):
                   out_blocks.append(f"{idx}\n{timing}\n{tr_text}")
               my_srt.write_text("\n\n".join(out_blocks) + "\n", encoding="utf-8")
-              return True
+              if used_gemini and not used_google:
+                  provider_label = "Gemini AI"
+              elif used_gemini and used_google:
+                  provider_label = "Gemini AI + Free Fallback"
+              else:
+                  provider_label = "AI Translate"
+              return True, provider_label
 
           def find_lang_srt(stem: str, prefixes: list[str]) -> Path | None:
               for pref in prefixes:
@@ -295,13 +525,24 @@ jobs:
                       return p
               return None
 
-          # Stage 3: Myanmar subtitle fallback translation & optional soft-sub embedding
+          def has_valid_cues(srt_path: Path | None) -> bool:
+              if srt_path is None or not srt_path.exists():
+                  return False
+              return len(parse_and_dedup_srt(srt_path.read_text(encoding="utf-8", errors="replace"))) > 0
+
+          # Stage 3: YouTube captions -> AI Whisper fallback -> Gemini/Free Burmese translation -> FFmpeg soft-sub mux
           summary_rows: list[str] = []
           for media in media_files:
               stem = media.stem
               sub_status = "None"
               my_srt = find_lang_srt(stem, ["my", "my-orig"])
               en_srt = find_lang_srt(stem, ["en", "en-orig"])
+              whisper_used = False
+
+              if not has_valid_cues(my_srt):
+                  my_srt = None
+              if not has_valid_cues(en_srt):
+                  en_srt = None
 
               if want_my:
                   if my_srt is not None:
@@ -310,22 +551,54 @@ jobs:
                           shutil.copyfile(my_srt, target_my)
                           my_srt = target_my
                       sub_status = "MMSub (YouTube)"
-                  elif en_srt is not None:
-                      target_my = artifact_dir / f"{stem}.my.srt"
-                      print(f"Translating {en_srt.name} -> {target_my.name} ...", flush=True)
-                      if translate_srt_to_myanmar(en_srt, target_my):
-                          my_srt = target_my
-                          sub_status = "MMSub (Auto-Translated)"
-                      else:
-                          sub_status = "MMSub unavailable (empty captions)"
                   else:
-                      sub_status = "MMSub unavailable (no captions found)"
+                      if en_srt is None and use_ai_whisper:
+                          whisper_srt = artifact_dir / f"{stem}.en.srt"
+                          print(f"No YouTube captions for {media.name}; running AI Whisper ({whisper_model_name})...", flush=True)
+                          ok, detected_lang = transcribe_with_whisper(media, whisper_srt)
+                          if ok:
+                              whisper_used = True
+                              if detected_lang == "my":
+                                  target_my = artifact_dir / f"{stem}.my.srt"
+                                  shutil.move(str(whisper_srt), str(target_my))
+                                  my_srt = target_my
+                                  sub_status = f"MMSub (AI Whisper {whisper_model_name})"
+                              else:
+                                  en_srt = whisper_srt
+
+                      if my_srt is None and en_srt is not None:
+                          target_my = artifact_dir / f"{stem}.my.srt"
+                          print(f"Translating {en_srt.name} -> {target_my.name} ...", flush=True)
+                          ok_tr, tr_label = translate_srt_to_myanmar(en_srt, target_my)
+                          if ok_tr:
+                              my_srt = target_my
+                              src_tag = f"AI Whisper {whisper_model_name}" if whisper_used else "YouTube"
+                              sub_status = f"MMSub ({src_tag} + {tr_label})"
+                          else:
+                              sub_status = "MMSub unavailable (empty captions)"
+                      elif my_srt is None:
+                          sub_status = "MMSub unavailable (no captions found)"
               elif want_en:
-                  sub_status = "English (.en.srt)" if en_srt else "English captions unavailable"
+                  if en_srt is None and use_ai_whisper:
+                      whisper_srt = artifact_dir / f"{stem}.en.srt"
+                      print(f"No English YouTube captions for {media.name}; running AI Whisper ({whisper_model_name})...", flush=True)
+                      ok, _ = transcribe_with_whisper(media, whisper_srt)
+                      if ok:
+                          en_srt = whisper_srt
+                          whisper_used = True
+                  if en_srt is not None:
+                      target_en = artifact_dir / f"{stem}.en.srt"
+                      if en_srt != target_en:
+                          shutil.copyfile(en_srt, target_en)
+                          en_srt = target_en
+                      sub_status = f"English (AI Whisper {whisper_model_name})" if whisper_used else "English (.en.srt)"
+                  else:
+                      sub_status = "English captions unavailable"
 
               # Clean up English SRT if user only requested Myanmar
               if want_my and not want_en and en_srt and en_srt.exists():
                   en_srt.unlink(missing_ok=True)
+                  en_srt = None
 
               # Embed soft subtitles into MP4 if requested
               if embed_subs and media.suffix.lower() == ".mp4" and subtitle_lang != "none":
@@ -366,6 +639,8 @@ jobs:
               f"Source URL: {url}",
               f"Quality: {quality}",
               f"Subtitle Language: {subtitle_lang}",
+              f"AI Whisper Fallback: {use_ai_whisper} (model: {whisper_model_name})",
+              f"Gemini AI Translation: {'enabled' if gemini_api_key else 'free fallback'}",
               f"Max Items: {max_items}",
               "",
               "Files:",
@@ -380,7 +655,10 @@ jobs:
               with open(step_summary, "a", encoding="utf-8") as fh:
                   fh.write("## TubeVault MMSub Download Summary\n\n")
                   fh.write(f"- **Source:** `{url}`\n")
-                  fh.write(f"- **Quality:** `{quality}` | **Subtitles:** `{subtitle_lang}` | **Max Items:** `{max_items}`\n\n")
+                  fh.write(
+                      f"- **Quality:** `{quality}` | **Subtitles:** `{subtitle_lang}` | "
+                      f"**AI Whisper:** `{use_ai_whisper}` (`{whisper_model_name}`) | **Max Items:** `{max_items}`\n\n"
+                  )
                   fh.write("| File | Size | Subtitles |\n")
                   fh.write("| --- | ---: | --- |\n")
                   for row in summary_rows:

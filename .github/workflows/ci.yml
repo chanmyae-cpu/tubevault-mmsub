@@ -27,7 +27,7 @@ jobs:
       - name: Install FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg libgomp1
 
       - name: Install backend dependencies
         run: |
@@ -42,7 +42,7 @@ jobs:
         run: pytest -v
 
   frontend:
-    name: Frontend (Node 20 + tsc + Vite build)
+    name: Frontend (Node 20 + tsc + Vite & Pages builds)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -64,8 +64,15 @@ jobs:
       - name: Type-check TypeScript
         run: npx tsc --noEmit
 
-      - name: Build production bundle
-        run: npm run build
+      - name: Build production bundle (default base)
+        run: |
+          npm run build
+          test -f dist/index.html
 
-      - name: Verify build artifact
-        run: test -f dist/index.html
+      - name: Build GitHub Pages bundle (VITE_BASE_PATH=/tubevault-mmsub/)
+        env:
+          VITE_BASE_PATH: /tubevault-mmsub/
+        run: |
+          npm run build
+          test -f dist/index.html
+          grep -q '/tubevault-mmsub/' dist/index.html

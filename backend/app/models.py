@@ -13,7 +13,15 @@ SourceType = Literal["channel", "playlist", "video"]
 AvailabilityType = Literal["public", "members_only", "unknown"]
 QualityOption = Literal["1080p", "720p", "best", "audio"]
 SubtitleLangOption = Literal["none", "my", "en", "my+en"]
-SubtitleModeOption = Literal["auto_with_translate_fallback", "youtube_only"]
+LocalSubtitleLangOption = Literal["my", "en", "my+en"]
+SubtitleModeOption = Literal[
+    "auto_with_ai_fallback",
+    "ai_whisper_translate",
+    "auto_with_translate_fallback",
+    "youtube_only",
+]
+WhisperModelOption = Literal["tiny", "base", "small"]
+AiProviderOption = Literal["auto", "gemini", "openai", "google_free"]
 
 StageName = Literal["inspect", "download", "merge", "subtitles", "verify"]
 StageStatus = Literal["pending", "running", "done", "skipped", "error"]
@@ -52,6 +60,13 @@ class HealthResponse(BaseModel):
     yt_dlp: str
     ffmpeg: Optional[str] = None
     default_output_dir: str
+    whisper_available: bool = False
+    whisper_device: str = "unavailable"
+    ai_translate_providers: list[str] = Field(
+        default_factory=lambda: ["gemini", "openai", "google_free"]
+    )
+    gemini_key_configured: bool = False
+    openai_key_configured: bool = False
 
 
 class InspectRequest(BaseModel):
@@ -94,11 +109,26 @@ class CreateJobRequest(BaseModel):
     items: list[JobItemInput] = Field(..., min_length=1)
     quality: QualityOption = "1080p"
     subtitle_lang: SubtitleLangOption = "my"
-    subtitle_mode: SubtitleModeOption = "auto_with_translate_fallback"
+    subtitle_mode: SubtitleModeOption = "auto_with_ai_fallback"
     embed_subtitles: bool = True
     cookies_browser: CookiesBrowser = "none"
     output_dir: str = Field(default_factory=lambda: str(get_default_output_dir()))
     use_archive: bool = True
+    whisper_model: WhisperModelOption = "base"
+    ai_provider: AiProviderOption = "auto"
+    ai_api_key: Optional[str] = None
+    ai_model: Optional[str] = None
+
+
+class GenerateSubtitlesRequest(BaseModel):
+    file_paths: list[str] = Field(..., min_length=1)
+    subtitle_lang: LocalSubtitleLangOption = "my"
+    whisper_model: WhisperModelOption = "base"
+    ai_provider: AiProviderOption = "auto"
+    ai_api_key: Optional[str] = None
+    ai_model: Optional[str] = None
+    embed_subtitles: bool = True
+    output_dir: Optional[str] = None
 
 
 class JobProgress(BaseModel):
@@ -164,3 +194,14 @@ class DownloadsResponse(BaseModel):
     output_dir: str
     total_size_bytes: int
     files: list[DownloadedFileInfo]
+
+
+class FolderInfo(BaseModel):
+    name: str
+    path: str
+    video_count: int
+    missing_mmsub_count: int
+
+
+class FoldersResponse(BaseModel):
+    folders: list[FolderInfo]

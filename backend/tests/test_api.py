@@ -1,4 +1,4 @@
-"""API, URL normalization, job lifecycle, cancellation, SSE, and path safety tests."""
+"""API, URL normalization, job lifecycle, local AI MMSub generation, streaming, WebVTT, CORS, and security tests."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from app import config as config_mod
 from app import inspector as inspector_mod
 from app import jobs as jobs_mod
 from app import main as main_mod
+from app import subtitles as sub_mod
 from app.inspector import InspectError, normalize_youtube_url
 from app.jobs import JobManager
 from app.models import JobState
@@ -25,7 +26,7 @@ def client() -> TestClient:
     return TestClient(main_mod.app)
 
 
-def test_health_endpoint(client: TestClient) -> None:
+def test_health_endpoint_includes_ai_capabilities(client: TestClient) -> None:
     resp = client.get("/api/health")
     assert resp.status_code == 200
     data = resp.json()
@@ -33,6 +34,11 @@ def test_health_endpoint(client: TestClient) -> None:
     assert isinstance(data["yt_dlp"], str) and len(data["yt_dlp"]) > 0
     assert data["ffmpeg"] is None or isinstance(data["ffmpeg"], str)
     assert "TubeVault" in data["default_output_dir"]
+    assert data["whisper_available"] is True
+    assert data["whisper_device"] in ("cpu", "cuda")
+    assert data["ai_translate_providers"] == ["gemini", "openai", "google_free"]
+    assert isinstance(data["gemini_key_configured"], bool)
+    assert isinstance(data["openai_key_configured"], bool)
 
 
 @pytest.mark.parametrize(
@@ -231,9 +237,11 @@ def test_inspect_endpoint_null_stdout_unavailable_video(
     assert "Video unavailable" in detail
 
 
-def test_job_lifecycle_complete_and_sse(
+def test_job_lifecycle_complete_sse_and_api_key_redaction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    secret_key = "AIzaTOPSECRETKEY_NEVER_LEAK_42"
+
     def fast_executor(mgr: JobManager, job_id: str, idx: int) -> None:
         out_file = tmp_path / f"video_{idx}.mp4"
         sub_file = tmp_path / f"video_{idx}.my.srt"
@@ -250,7 +258,7 @@ def test_job_lifecycle_complete_and_sse(
             it.percent = 100.0
             it.output_file = str(out_file)
             it.subtitle_files = [str(sub_file)]
-            it.subtitle_info = "MMSub (translated, 1 cues)"
+            it.subtitle_info = "MMSub (AI Whisper + Gemini AI)"
 
         mgr._mutate(job_id, _done)
 
@@ -272,7 +280,11 @@ def test_job_lifecycle_complete_and_sse(
                 ],
                 "quality": "1080p",
                 "subtitle_lang": "my",
-                "subtitle_mode": "auto_with_translate_fallback",
+                "subtitle_mode": "auto_with_ai_fallback",
+                "whisper_model": "base",
+                "ai_provider": "gemini",
+                "ai_api_key": secret_key,
+                "ai_model": "gemini-2.5-flash",
                 "embed_subtitles": True,
                 "cookies_browser": "none",
                 "output_dir": str(tmp_path),
@@ -280,15 +292,17 @@ def test_job_lifecycle_complete_and_sse(
             },
         )
         assert create_resp.status_code == 201
+        assert secret_key not in create_resp.text
         created = create_resp.json()
+        assert "ai_api_key" not in created["options"]
         job_id = created["id"]
 
-        # Wait briefly for daemon worker to complete
         deadline = time.time() + 5.0
         final_state = None
         while time.time() < deadline:
             r = c.get(f"/api/jobs/{job_id}")
             assert r.status_code == 200
+            assert secret_key not in r.text
             final_state = r.json()
             if final_state["status"] == "completed":
                 break
@@ -296,6 +310,9 @@ def test_job_lifecycle_complete_and_sse(
 
         assert final_state is not None
         assert final_state["status"] == "completed"
+        assert "ai_api_key" not in final_state["options"]
+        assert final_state["options"]["whisper_model"] == "base"
+        assert final_state["options"]["ai_provider"] == "gemini"
         assert final_state["progress"]["completed"] == 1
         assert final_state["progress"]["percent"] == 100.0
         item = final_state["items"][0]
@@ -307,20 +324,146 @@ def test_job_lifecycle_complete_and_sse(
             "subtitles": "done",
             "verify": "done",
         }
-        assert item["subtitle_info"] == "MMSub (translated, 1 cues)"
+        assert item["subtitle_info"] == "MMSub (AI Whisper + Gemini AI)"
 
-        # List jobs returns newest first
+        # Secret key is cleared from JobManager memory after completion
+        assert test_mgr._get_job_api_key(job_id) is None
+
         list_resp = c.get("/api/jobs")
         assert list_resp.status_code == 200
+        assert secret_key not in list_resp.text
         assert list_resp.json()[0]["id"] == job_id
 
-        # SSE endpoint emits initial update event and closes on terminal status
         with c.stream("GET", f"/api/jobs/{job_id}/events") as sse_resp:
             assert sse_resp.status_code == 200
             assert "text/event-stream" in sse_resp.headers["content-type"]
             body = "".join(sse_resp.iter_text())
         assert "event: update" in body
+        assert secret_key not in body
         assert f'"id":"{job_id}"' in body or f'"id": "{job_id}"' in body
+
+
+def test_generate_local_subtitles_endpoint_e2e_mocked_whisper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_dir = tmp_path / "TechSkyEH"
+    media_dir.mkdir()
+    video = media_dir / "AI Security [k9W3HVe3PiI].mp4"
+    video.write_bytes(b"FAKE_LOCAL_MP4")
+    config_mod.register_allowed_dir(media_dir)
+
+    secret_key = "sk-secret-local-sub-key"
+    captured_api_key: list[str | None] = []
+
+    def fake_transcribe(media_path, output_srt_path, model_size="base", progress_cb=None, **kwargs):
+        assert model_size == "tiny"
+        Path(output_srt_path).write_text(
+            "1\n00:00:00,000 --> 00:00:03,000\nWelcome to AI security\n",
+            encoding="utf-8",
+        )
+        if progress_cb:
+            progress_cb(100.0)
+        return 1
+
+    def fake_translate(source_srt, target_srt, **kwargs):
+        captured_api_key.append(kwargs.get("ai_api_key"))
+        target_srt.write_text(
+            "1\n00:00:00,000 --> 00:00:03,000\nAI လုံခြုံရေးမှ ကြိုဆိုပါတယ်\n",
+            encoding="utf-8",
+        )
+        return 1, "openai"
+
+    def fake_mux(video_path, subtitle_tracks, ffmpeg_path, **kwargs):
+        assert any(lang == "my" for _, lang in subtitle_tracks)
+        return True, None
+
+    monkeypatch.setattr(sub_mod, "transcribe_video_to_srt", fake_transcribe)
+    monkeypatch.setattr(sub_mod, "translate_srt_file_with_provider", fake_translate)
+    monkeypatch.setattr(sub_mod, "mux_subtitles_ffmpeg", fake_mux)
+    monkeypatch.setattr(jobs_mod, "detect_ffmpeg", lambda: "ffmpeg.exe")
+
+    real_mgr = JobManager()
+    monkeypatch.setattr(main_mod, "job_manager", real_mgr)
+
+    with TestClient(main_mod.app) as c:
+        resp = c.post(
+            "/api/subtitles/generate",
+            json={
+                "file_paths": [str(video)],
+                "subtitle_lang": "my+en",
+                "whisper_model": "tiny",
+                "ai_provider": "openai",
+                "ai_api_key": secret_key,
+                "embed_subtitles": True,
+            },
+        )
+        assert resp.status_code == 201
+        assert secret_key not in resp.text
+        job = resp.json()
+        assert "ai_api_key" not in job["options"]
+        job_id = job["id"]
+
+        deadline = time.time() + 5.0
+        final_state = None
+        while time.time() < deadline:
+            r = c.get(f"/api/jobs/{job_id}")
+            assert r.status_code == 200
+            assert secret_key not in r.text
+            final_state = r.json()
+            if final_state["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.05)
+
+        assert final_state is not None
+        assert final_state["status"] == "completed"
+        assert captured_api_key == [secret_key]
+        assert real_mgr._get_job_api_key(job_id) is None
+
+        item = final_state["items"][0]
+        assert item["stages"] == {
+            "inspect": "done",
+            "download": "skipped",
+            "merge": "skipped",
+            "subtitles": "done",
+            "verify": "done",
+        }
+        assert len(item["subtitle_files"]) == 2
+        assert any(p.endswith(".my.srt") for p in item["subtitle_files"])
+        assert any(p.endswith(".en.srt") for p in item["subtitle_files"])
+        assert item["subtitle_info"] == "MMSub (AI Whisper + OpenAI) · EN (AI Whisper) · embedded"
+
+
+def test_generate_local_subtitles_rejects_disallowed_and_missing_paths(
+    client: TestClient, tmp_path: Path
+) -> None:
+    # Disallowed system path -> 403
+    resp_403 = client.post(
+        "/api/subtitles/generate",
+        json={
+            "file_paths": [r"C:\Windows\win.ini"],
+            "subtitle_lang": "my",
+            "whisper_model": "tiny",
+            "ai_provider": "auto",
+            "embed_subtitles": False,
+        },
+    )
+    assert resp_403.status_code == 403
+
+    # Missing file inside allowed dir -> 404
+    allowed = tmp_path / "allowed_local"
+    allowed.mkdir()
+    config_mod.register_allowed_dir(allowed)
+    resp_404 = client.post(
+        "/api/subtitles/generate",
+        json={
+            "file_paths": [str(allowed / "nonexistent.mp4")],
+            "subtitle_lang": "my",
+            "whisper_model": "tiny",
+            "ai_provider": "auto",
+            "embed_subtitles": False,
+        },
+    )
+    assert resp_404.status_code == 404
 
 
 def test_job_cancel_marks_remaining_items_cancelled(
@@ -355,7 +498,7 @@ def test_job_cancel_marks_remaining_items_cancelled(
                 ],
                 "quality": "720p",
                 "subtitle_lang": "my",
-                "subtitle_mode": "auto_with_translate_fallback",
+                "subtitle_mode": "auto_with_ai_fallback",
                 "embed_subtitles": False,
                 "cookies_browser": "none",
                 "output_dir": str(tmp_path),
@@ -407,6 +550,88 @@ def test_downloads_listing_with_paired_subtitles(
     assert [s["lang"] for s in subs] == ["my", "en"]
 
 
+def test_downloads_folders_discovery(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    videos_root = tmp_path / "Videos"
+    tubevault_dir = videos_root / "TubeVault"
+    techsky_dir = videos_root / "TechSkyEH"
+    empty_dir = videos_root / "EmptyFolder"
+    tubevault_dir.mkdir(parents=True)
+    techsky_dir.mkdir(parents=True)
+    empty_dir.mkdir(parents=True)
+
+    # TubeVault has 1 video with MMSub
+    (tubevault_dir / "v1.mp4").write_bytes(b"1234")
+    (tubevault_dir / "v1.my.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nမင်္ဂလာပါ\n", encoding="utf-8")
+
+    # TechSkyEH has 2 videos, 1 missing MMSub
+    (techsky_dir / "ep1.mp4").write_bytes(b"1234")
+    (techsky_dir / "ep1.my.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nမင်္ဂလာပါ\n", encoding="utf-8")
+    (techsky_dir / "ep2.mp4").write_bytes(b"1234")
+
+    monkeypatch.setattr(main_mod, "get_default_output_dir", lambda: tubevault_dir)
+    monkeypatch.setattr(main_mod, "get_videos_root", lambda: videos_root)
+
+    resp = client.get("/api/downloads/folders")
+    assert resp.status_code == 200
+    folders = resp.json()["folders"]
+    names = [f["name"] for f in folders]
+    assert names == ["TubeVault", "TechSkyEH"]
+    assert "EmptyFolder" not in names
+
+    by_name = {f["name"]: f for f in folders}
+    assert by_name["TubeVault"]["video_count"] == 1
+    assert by_name["TubeVault"]["missing_mmsub_count"] == 0
+    assert by_name["TechSkyEH"]["video_count"] == 2
+    assert by_name["TechSkyEH"]["missing_mmsub_count"] == 1
+
+
+def test_file_stream_and_vtt_endpoints_and_security(
+    client: TestClient, tmp_path: Path
+) -> None:
+    allowed_dir = tmp_path / "vault_stream"
+    allowed_dir.mkdir()
+    outside_dir = tmp_path / "secret_stream"
+    outside_dir.mkdir()
+
+    mp4_file = allowed_dir / "clip.mp4"
+    mp4_file.write_bytes(b"\x00\x00\x00\x18ftypmp42FAKEVIDEO")
+
+    srt_file = allowed_dir / "clip.my.srt"
+    srt_file.write_text(
+        "1\n00:00:00,500 --> 00:00:02,250\nမင်္ဂလာပါ TubeVault\n",
+        encoding="utf-8",
+    )
+
+    secret_file = outside_dir / "secret.srt"
+    secret_file.write_text("1\n00:00:00,000 --> 00:00:01,000\nSECRET\n", encoding="utf-8")
+
+    config_mod.register_allowed_dir(allowed_dir)
+
+    # Stream video inline (NO forced attachment)
+    stream_resp = client.get("/api/files/stream", params={"path": str(mp4_file)})
+    assert stream_resp.status_code == 200
+    assert stream_resp.headers["content-type"].startswith("video/mp4")
+    assert "attachment" not in stream_resp.headers.get("content-disposition", "").lower()
+    assert stream_resp.content == b"\x00\x00\x00\x18ftypmp42FAKEVIDEO"
+
+    # WebVTT conversion with Myanmar Unicode
+    vtt_resp = client.get("/api/files/vtt", params={"path": str(srt_file)})
+    assert vtt_resp.status_code == 200
+    assert "text/vtt" in vtt_resp.headers["content-type"]
+    vtt_text = vtt_resp.content.decode("utf-8")
+    assert vtt_text.startswith("WEBVTT\n\n")
+    assert "00:00:00.500 --> 00:00:02.250" in vtt_text
+    assert "မင်္ဂလာပါ TubeVault" in vtt_text
+
+    # Disallowed paths strictly blocked with 403
+    assert client.get("/api/files/stream", params={"path": str(secret_file)}).status_code == 403
+    assert client.get("/api/files/vtt", params={"path": str(secret_file)}).status_code == 403
+    assert client.get("/api/files/stream", params={"path": r"C:\Windows\win.ini"}).status_code == 403
+    assert client.get("/api/files/vtt", params={"path": r"C:\Windows\win.ini"}).status_code == 403
+
+
 def test_file_download_allowed_and_path_traversal_blocked(
     client: TestClient, tmp_path: Path
 ) -> None:
@@ -423,28 +648,23 @@ def test_file_download_allowed_and_path_traversal_blocked(
 
     config_mod.register_allowed_dir(allowed_dir)
 
-    # Allowed file download succeeds
     ok_resp = client.get("/api/files/download", params={"path": str(allowed_file)})
     assert ok_resp.status_code == 200
     assert ok_resp.content.decode("utf-8") == "မင်္ဂလာပါ"
 
-    # Missing file inside allowed dir returns 404
     missing_resp = client.get("/api/files/download", params={"path": str(allowed_dir / "missing.mp4")})
     assert missing_resp.status_code == 404
 
-    # Direct outside path blocked with 403
     outside_resp = client.get("/api/files/download", params={"path": str(secret_file)})
     assert outside_resp.status_code == 403
 
-    # Relative path traversal escaping allowed_dir blocked with 403
     traversal_path = f"{allowed_dir}\\..\\secret\\secret.txt"
     trav_resp = client.get("/api/files/download", params={"path": traversal_path})
     assert trav_resp.status_code == 403
 
-    # System file blocked with 403
     sys_resp = client.get(
         "/api/files/download",
-        params={"path": r"C:\Windows\System32\drivers\etc\hosts"},
+        params={"path": r"C:\Windows\win.ini"},
     )
     assert sys_resp.status_code == 403
 
@@ -471,7 +691,7 @@ def test_real_pipeline_skips_archived_item(
                 ],
                 "quality": "1080p",
                 "subtitle_lang": "my",
-                "subtitle_mode": "auto_with_translate_fallback",
+                "subtitle_mode": "auto_with_ai_fallback",
                 "embed_subtitles": True,
                 "cookies_browser": "none",
                 "output_dir": str(tmp_path),
@@ -532,8 +752,24 @@ def test_build_yt_dlp_download_command_options(tmp_path: Path) -> None:
     assert "--cookies-from-browser" not in cmd_audio
 
 
-def test_cors_headers_for_vite_dev(client: TestClient) -> None:
-    resp = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
-    assert resp.status_code == 200
-    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+def test_cors_headers_for_vite_dev_and_github_pages(client: TestClient) -> None:
+    resp_vite = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+    assert resp_vite.status_code == 200
+    assert resp_vite.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
+    # GitHub Pages live site preflight OPTIONS
+    preflight = client.options(
+        "/api/subtitles/generate",
+        headers={
+            "Origin": "https://chanmyae-cpu.github.io",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == "https://chanmyae-cpu.github.io"
+
+    # Regex match for any *.github.io origin
+    resp_other_gh = client.get("/api/health", headers={"Origin": "https://demo-user.github.io"})
+    assert resp_other_gh.status_code == 200
+    assert resp_other_gh.headers.get("access-control-allow-origin") == "https://demo-user.github.io"

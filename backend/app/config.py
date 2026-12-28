@@ -47,11 +47,16 @@ def register_allowed_dir(directory: str | Path) -> Path:
     return resolved
 
 
+def get_videos_root() -> Path:
+    """Return the user's Videos directory (e.g. C:\\Users\\<user>\\Videos)."""
+    return (Path.home() / "Videos").resolve()
+
+
 def get_allowed_dirs() -> list[Path]:
-    """Return all resolved directories permitted for file downloads."""
+    """Return all resolved directories permitted for file downloads and local streaming."""
     dirs: list[Path] = [
         get_default_output_dir().resolve(),
-        (Path.home() / "Videos").resolve(),
+        get_videos_root(),
     ]
     extra_env = os.environ.get("TUBEVAULT_ALLOWED_DIRS", "").strip()
     if extra_env:
